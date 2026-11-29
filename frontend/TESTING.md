@@ -100,9 +100,10 @@ On **Create Session**, Pomodoro must be **off** for the *Breaks* section to appe
 **On-demand breaks**
 - [ ] Set *Max breaks* = 3 and *Max total* = 10 min. During focus, **Take a break** appears next to Pause.
 - [ ] Tap it: the sheet offers 5 / 10 / 15 min + Custom, with 15 disabled (longer than the 10 min left).
-      Choose Custom → 3 min → the break starts only after the server confirms.
-- [ ] End it early, open the sheet again: it says 7 min left, so 10 and 15 are disabled. Take 5 min.
-- [ ] Open it once more: 2 min left, only Custom (1–2 min) works. Take 2 min.
+      Take 5 min → the break starts only after the server confirms.
+- [ ] Tap **End break** after about 1 min, open the sheet again: it says 9 min left (only the minute
+      actually used counts), so 5 is still available. Take 5 min and let it run out.
+- [ ] Open it once more: 4 min left, only Custom (1–4 min) works. Take 4 min and let it run out.
 - [ ] Afterwards the button is gone and "You've used all your breaks for this session" shows.
 - [ ] The button is hidden while paused and during a break.
 - [ ] The summary counts all three breaks (Breaks Taken = 3).
@@ -110,7 +111,9 @@ On **Create Session**, Pomodoro must be **off** for the *Breaks* section to appe
 **Ending a break early**
 - [ ] Note "Focus resumes with mm:ss left", tap **End break** mid-break → focus resumes with exactly that
       time (not reduced by the break).
-- [ ] An on-demand break ended early still uses its full length from the allowance (no refund).
+- [ ] An on-demand break ended early only uses the time it actually lasted from the allowance,
+      rounded up to whole minutes (ended after 2 min 10 s → 3 min used); the rest is given back.
+- [ ] Summary **Break Time** shows the actual time on break, not the lengths that were picked.
 
 **App blocking** (needs Screen Time access and at least one app selected)
 - [ ] Unlock setting **off**: blocked apps stay blocked during the break; top label reads "Break".

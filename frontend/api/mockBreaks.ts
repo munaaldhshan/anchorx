@@ -16,8 +16,9 @@
 // Rules (should match the real server):
 //   • one break open at a time;
 //   • each planned break can be taken once;
-//   • on-demand breaks need an allowance, and are charged at their full length
-//     when they start (no refund for ending early);
+//   • on-demand breaks need an allowance; while open a break reserves its full
+//     length, and once ended it uses only the time it actually lasted (rounded
+//     up to whole minutes) — ending early gives the rest back;
 //   • a break never runs past its length (it closes itself at its end time).
 //
 // To remove: delete this file, the hook in api/client.ts, and the
@@ -97,9 +98,17 @@ function settle(e: Entry, nowMs: number): void {
   if (open && nowMs >= capMs(open)) closeOpen(e, capMs(open));
 }
 
+/** On-demand allowance used. An open break reserves its full length; a finished
+ *  one uses only the time it actually lasted, rounded up to whole minutes
+ *  (never more than its length) — the rest goes back to the allowance. */
 function onDemandUsed(e: Entry) {
   const od = e.breaks.filter(b => b.type === 'ON_DEMAND');
-  return { count: od.length, minutes: od.reduce((a, b) => a + b.duration, 0) };
+  const minutes = od.reduce((acc, b) => {
+    if (b.endedAtISO === null) return acc + b.duration;
+    const actualMs = Date.parse(b.endedAtISO) - Date.parse(b.startedAtISO);
+    return acc + Math.min(b.duration, Math.max(0, Math.ceil(actualMs / MIN_MS)));
+  }, 0);
+  return { count: od.length, minutes };
 }
 
 function stateOf(e: Entry, nowMs = Date.now()): SessionBreakState {

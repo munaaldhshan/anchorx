@@ -8,6 +8,8 @@
 //   POST /sessions/:id/breaks/end
 //     body: {}
 //   Both return the session's break state (SessionBreakState fields).
+//   Allowance: an open on-demand break reserves its full length; once ended it
+//   uses ceil(actual minutes), capped at its length — ending early refunds the rest.
 //   Errors carry a machine-readable `code` (see BreakErrorCode).
 
 import { apiFetch } from './client';
