@@ -26,6 +26,11 @@ import SessionCompleteScreen from './screens/SessionCompleteScreen';
 import HistoryScreen from './screens/HistoryScreen';
 import AnalyticsScreen from './screens/AnalyticsScreen';
 import AIInsightsScreen from './screens/AIInsightsScreen';
+import SubjectsScreen from './screens/SubjectsScreen';
+import CourseScreen from './screens/CourseScreen';
+import CourseChatScreen from './screens/CourseChatScreen';
+import PlannerScreen from './screens/PlannerScreen';
+import PlanInputScreen from './screens/PlanInputScreen';
 import ComingSoonScreen from './screens/ComingSoonScreen';
 import NFCSetupScreen from './screens/NFCSetupScreen';
 import Drawer from './components/Drawer';
@@ -44,7 +49,9 @@ export type ScreenName =
   | 'OnboardingScreenTime' | 'OnboardingCalendar'
   | 'Dashboard' | 'Profile' | 'Settings' | 'ChangePassword'
   | 'CreateSession' | 'NFCScan' | 'ActiveSession' | 'SessionComplete'
-  | 'History' | 'Analytics' | 'AIInsights' | 'NFCSetup';
+  | 'History' | 'Analytics' | 'AIInsights' | 'NFCSetup'
+  | 'Subjects' | 'Course' | 'CourseChat'
+  | 'Planner' | 'PlanInput' | 'PlanReview';
 
 export type NavParams = Record<string, string>;
 export type NavProps = {
@@ -79,7 +86,8 @@ type LiveSession = { key: number; params: NavParams };
 
 export type { SessionRecord, UserProfile, UserTag };
 
-const COMING_SOON: ScreenName[] = [];
+// PlanReview (P3) shows the placeholder until it's built.
+const COMING_SOON: ScreenName[] = ['PlanReview'];
 const NO_DRAWER:   ScreenName[] = ['Onboarding', 'SignUp', 'Login', 'VerifyEmail', 'ForgotPassword', 'ChangePassword', 'OnboardingScreenTime', 'OnboardingCalendar', 'NFCScan', 'ActiveSession', 'SessionComplete'];
 const DARK_STATUS: ScreenName[] = ['Onboarding', 'ActiveSession'];
 
@@ -523,6 +531,11 @@ export default function App() {
         {current === 'History'         && <HistoryScreen nav={nav} />}
         {current === 'Analytics'       && <AnalyticsScreen nav={nav} />}
         {current === 'AIInsights'      && <AIInsightsScreen nav={nav} />}
+        {current === 'Subjects'        && <SubjectsScreen nav={nav} />}
+        {current === 'Course'          && <CourseScreen nav={nav} />}
+        {current === 'CourseChat'      && <CourseChatScreen nav={nav} />}
+        {current === 'Planner'         && <PlannerScreen nav={nav} />}
+        {current === 'PlanInput'       && <PlanInputScreen nav={nav} />}
         {current === 'NFCSetup'        && <NFCSetupScreen nav={nav} />}
         {COMING_SOON.includes(current) && <ComingSoonScreen nav={nav} screen={current} />}
       </Animated.View>

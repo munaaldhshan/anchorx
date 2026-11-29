@@ -18,7 +18,8 @@ type Props = {
 const NAV_ITEMS: { label: string; screen: ScreenName }[] = [
   { label: 'Dashboard',      screen: 'Dashboard'     },
   { label: 'Create Session', screen: 'CreateSession' },
-  { label: 'History',        screen: 'History'       },
+  { label: 'Calendar',       screen: 'History'       },
+  { label: 'Study Planner',  screen: 'Planner'       },
   { label: 'Analytics',      screen: 'Analytics'     },
   { label: 'AI Insights',    screen: 'AIInsights'    },
   { label: 'NFC Setup',      screen: 'NFCSetup'      },

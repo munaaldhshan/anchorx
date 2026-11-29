@@ -1,295 +1,513 @@
-import React, { useState, useMemo } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ScrollView, Platform, Alert } from 'react-native';
+// frontend/screens/HistoryScreen.tsx
+// Screen 2 of the "AI Insights + Study" design: the Calendar. One feed
+// (GET /planner/calendar) shows past sessions, deadlines and planned study
+// blocks in a Day / Week / Month view. Past sessions keep History's delete
+// (long-press a session).
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  View, Text, TouchableOpacity, StyleSheet, ScrollView, Platform, Alert,
+  ActivityIndicator, RefreshControl,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { NavProps, SessionRecord } from '../App';
+import { NavProps } from '../App';
 import Card from '../components/Card';
-import GlassBackdrop from '../components/GlassBackdrop';
-import SectionLabel from '../components/SectionLabel';
-import { colors, fontSize, spacing, radii } from '../constants/theme';
+import AddToCalendarSheet from '../components/AddToCalendarSheet';
+import { DayMarkers, MarkerLegend, MonthGrid, type DayMarks } from '../components/CalendarGrid';
+import { ui, courseColor } from '../constants/theme';
 import { useResponsive } from '../utils/responsive';
-import { toDateStr, daysAgo, computeStreak, computeFocusHours } from '../store/sessions';
+import { toDateStr, computeStreak, normalizeBreakFields, type SessionRecord } from '../store/sessions';
 import { apiFetch } from '../api/client';
-import { hSelection } from '../utils/haptics';
+import { getCalendar, deleteTask, type CalendarFeed, type PlanBlock, type StudyTask, type TaskKind } from '../api/planner';
+import {
+  addDays, mondayOf, firstOfMonth, lastOfMonth, parseDay, shortDay, dayMonth, longDay, monthLabel, clock12,
+} from '../utils/dates';
+import { hLight, hSelection } from '../utils/haptics';
 
-// ─── Filter type ──────────────────────────────────────────────────────────────
-type HistoryFilter = 'Today' | 'Week' | 'Month';
-const HISTORY_FILTERS: HistoryFilter[] = ['Today', 'Week', 'Month'];
+type CalView = 'day' | 'week' | 'month';
+const VIEWS: { id: CalView; label: string }[] = [
+  { id: 'day', label: 'Day' }, { id: 'week', label: 'Week' }, { id: 'month', label: 'Month' },
+];
+const KIND_LABEL: Record<TaskKind, string> = { EXAM: 'Exam', QUIZ: 'Quiz', ASSIGNMENT: 'Assignment', STUDY: 'Study' };
 
-// ─── Period helpers ───────────────────────────────────────────────────────────
-function periodDays(f: HistoryFilter) { return f === 'Today' ? 2 : f === 'Week' ? 7 : 30; }
+type Feed = Omit<CalendarFeed, 'sessions'> & { sessions: SessionRecord[] };
 
-function filterPeriod(sessions: SessionRecord[], f: HistoryFilter): SessionRecord[] {
-  const start = daysAgo(periodDays(f) - 1);
-  const end   = daysAgo(0);
-  return sessions.filter(s => s.dateStr >= start && s.dateStr <= end);
-}
+type Row =
+  | { type: 'due';  key: string; task: StudyTask }
+  | { type: 'plan'; key: string; block: PlanBlock }
+  | { type: 'done'; key: string; session: SessionRecord };
 
-function groupByDate(sessions: SessionRecord[]): { dateStr: string; label: string; items: SessionRecord[] }[] {
-  const today     = daysAgo(0);
-  const yesterday = daysAgo(1);
-  const map: Record<string, SessionRecord[]> = {};
-  for (const s of sessions) { if (!map[s.dateStr]) map[s.dateStr] = []; map[s.dateStr].push(s); }
-  return Object.entries(map)
-    .sort((a, b) => b[0].localeCompare(a[0]))           // newest first
-    .map(([dateStr, items]) => ({
-      dateStr,
-      label: dateStr === today     ? 'Today'
-           : dateStr === yesterday ? 'Yesterday'
-           : new Date(dateStr + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
-      items,
-    }));
-}
-
-// ─── Week-strip helper (local — only needed here) ─────────────────────────────
-function getWeekDays(anchor: Date): Date[] {
-  const d = new Date(anchor);
-  const dow = d.getDay();
-  d.setDate(d.getDate() - (dow === 0 ? 6 : dow - 1)); // rewind to Monday
-  return Array.from({ length: 7 }, (_, i) => {
-    const x = new Date(d);
-    x.setDate(d.getDate() + i);
-    return x;
-  });
-}
-
-// ─── Week strip ───────────────────────────────────────────────────────────────
-const DAY_LETTERS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
-
-function WeekStrip({ sessions }: { sessions: SessionRecord[] }) {
-  const todayStr = toDateStr(new Date());
-  const weekDays = getWeekDays(new Date());
-  const activeDays = useMemo(
-    () => new Set(sessions.filter(s => s.completed).map(s => s.dateStr)),
-    [sessions],
-  );
-  return (
-    <View style={ws.row}>
-      {weekDays.map((day, i) => {
-        const ds = toDateStr(day);
-        const isActive = activeDays.has(ds);
-        const isToday  = ds === todayStr;
-        return (
-          <View key={i} style={ws.col}>
-            <View style={[ws.circle, isActive && ws.circleActive, !isActive && isToday && ws.circleToday]}>
-              <Text style={[ws.letter, isActive && ws.letterActive, !isActive && isToday && ws.letterToday]}>
-                {DAY_LETTERS[i]}
-              </Text>
-            </View>
-            {isToday && <View style={ws.todayDot} />}
-          </View>
-        );
-      })}
-    </View>
-  );
-}
-
-// ─── Session card ─────────────────────────────────────────────────────────────
-function SessionItem({ s, categoryName, onDelete }: { s: SessionRecord; categoryName?: string; onDelete: () => void }) {
-  const confirmDelete = () =>
-    Alert.alert('Delete Session', 'Remove this session from history?', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: onDelete },
-    ]);
-
-  return (
-    <Card style={sc.card} padding={spacing.lg}>
-      <View style={sc.row}>
-        <View style={sc.left}>
-          <Text style={sc.title} numberOfLines={1}>{s.title}</Text>
-          <Text style={sc.sub}>
-            {categoryName ? `${categoryName} · ` : ''}{s.duration} min · {s.startTime}–{s.endTime}
-            {s.breaksTaken > 0 ? ` · ${s.breaksTaken} break${s.breaksTaken === 1 ? '' : 's'}` : ''}
-          </Text>
-        </View>
-        <View style={sc.rightCol}>
-          {s.completed && s.focusScore !== null ? (
-            <View style={sc.scoreBadge}><Text style={sc.scoreText}>{s.focusScore}</Text></View>
-          ) : (
-            <View style={sc.incompleteBadge}><Text style={sc.incompleteText}>Incomplete</Text></View>
-          )}
-          <TouchableOpacity style={sc.deleteBtn} onPress={confirmDelete} activeOpacity={0.7} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-            <Ionicons name="trash-outline" size={13} color={colors.mutedLight} />
-          </TouchableOpacity>
-        </View>
-      </View>
-    </Card>
-  );
-}
-
-// ─── Empty state ──────────────────────────────────────────────────────────────
-function EmptyGroup() {
-  return (
-    <View style={sc.empty}>
-      <Ionicons name="calendar-outline" size={22} color={colors.mutedLight} />
-      <Text style={sc.emptyText}>No sessions recorded</Text>
-    </View>
-  );
-}
-
-// ─── Main screen ──────────────────────────────────────────────────────────────
 export default function HistoryScreen({ nav }: { nav: NavProps }) {
   const { sidePadding } = useResponsive();
-  const { sessions } = nav;
-  const [histFilter, setHistFilter] = useState<HistoryFilter>('Today');
+  const categories = nav.user.categories ?? [];
+  const clientToday = toDateStr(new Date());
 
-  // Sessions store only categoryId; resolve it to the category's display name.
-  const categoriesById = useMemo(
-    () => new Map(nav.user.categories.map(c => [c.id, c.name] as const)),
-    [nav.user.categories],
+  const [view,      setView]      = useState<CalView>('week');
+  const [selDay,    setSelDay]    = useState(clientToday);
+  const [weekStart, setWeekStart] = useState(mondayOf(clientToday));
+  const [month,     setMonth]     = useState(() => { const d = new Date(); return { y: d.getFullYear(), m: d.getMonth() }; });
+  const [feed,      setFeed]      = useState<Feed | null>(null);
+  const [loading,   setLoading]   = useState(true);
+  const [error,     setError]     = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [addOpen,   setAddOpen]   = useState(false);
+
+  const today = feed?.today ?? clientToday;
+
+  // The range the current view shows (the day view keeps its week, for the strip).
+  const [from, to] = view === 'month'
+    ? [firstOfMonth(month.y, month.m), lastOfMonth(month.y, month.m)]
+    : [weekStart, addDays(weekStart, 6)];
+
+  const load = useCallback(async () => {
+    try {
+      const f = await getCalendar(from, to, nav.token);
+      setFeed({ ...f, sessions: f.sessions.map(normalizeBreakFields) });
+      setError(false);
+    } catch (e: any) {
+      if (e?.status === 401) { nav.signOut(); return; }
+      setError(true);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [from, to, nav.token]);
+
+  useEffect(() => { load(); }, [load]);
+
+  // ── Markers ──
+  const marksByDay = useMemo(() => {
+    const m: Record<string, DayMarks> = {};
+    const mark = (d: string, k: keyof DayMarks) => { (m[d] ??= {})[k] = true; };
+    feed?.sessions.forEach(s => { if (s.completed) mark(s.dateStr, 'done'); });
+    feed?.deadlines.forEach(t => mark(t.deadline, 'due'));
+    feed?.blocks.forEach(b => { if (b.status === 'PLANNED' && b.dateStr >= today) mark(b.dateStr, 'plan'); });
+    return m;
+  }, [feed, today]);
+  const marksFor = (d: string) => marksByDay[d] ?? {};
+
+  // ── Rows per day: due, then planned, then done ──
+  const rowsFor = (d: string): Row[] => {
+    if (!feed) return [];
+    const rows: Row[] = [];
+    feed.deadlines.filter(t => t.deadline === d)
+      .forEach(t => rows.push({ type: 'due', key: `t${t.id}`, task: t }));
+    // DONE blocks are already shown as their session.
+    feed.blocks.filter(b => b.dateStr === d && b.status !== 'DONE')
+      .forEach(b => rows.push({ type: 'plan', key: `b${b.id}`, block: b }));
+    feed.sessions.filter(s => s.dateStr === d)
+      .sort((a, b) => b.startTime.localeCompare(a.startTime))
+      .forEach(s => rows.push({ type: 'done', key: `s${s.id}`, session: s }));
+    return rows;
+  };
+
+  // Today and the days after it first, then past days, newest first.
+  const viewDays = useMemo(() => {
+    if (view === 'day') return [selDay];
+    const days: string[] = [];
+    for (let d = from; d <= to; d = addDays(d, 1)) days.push(d);
+    return [...days.filter(d => d >= today), ...days.filter(d => d < today).reverse()];
+  }, [view, selDay, from, to, today]);
+
+  const sections = viewDays
+    .map(d => ({ day: d, rows: rowsFor(d) }))
+    .filter(s => s.rows.length > 0);
+
+  const dayLabel = (d: string) => {
+    const prefix = d === today ? 'TODAY · ' : d === addDays(today, 1) ? 'TOMORROW · ' : d === addDays(today, -1) ? 'YESTERDAY · ' : '';
+    return prefix + shortDay(d).toUpperCase();
+  };
+
+  // ── Stats for the range shown ──
+  const sessionCount   = feed?.sessions.length ?? 0;
+  const completedCount = feed?.sessions.filter(s => s.completed).length ?? 0;
+  const plannedCount   = feed?.blocks.filter(b => b.status === 'PLANNED' && b.dateStr >= today).length ?? 0;
+  const streak = computeStreak(nav.sessions);
+
+  // ── Actions ──
+  const pickView = (v: CalView) => {
+    hSelection();
+    if (v === 'day')   setWeekStart(mondayOf(selDay));
+    if (v === 'month') { const d = parseDay(view === 'day' ? selDay : weekStart); setMonth({ y: d.getFullYear(), m: d.getMonth() }); }
+    if (v === 'week' && view === 'month') {
+      // Back to the week of the month's first day, or this week if it's this month.
+      const first = firstOfMonth(month.y, month.m);
+      setWeekStart(mondayOf(today >= first && today <= lastOfMonth(month.y, month.m) ? today : first));
+    }
+    setView(v);
+  };
+
+  const openDay = (d: string) => {
+    hSelection();
+    setSelDay(d);
+    setWeekStart(mondayOf(d));
+    setView('day');
+  };
+
+  const shiftWeek  = (n: number) => { hSelection(); setWeekStart(w => addDays(w, 7 * n)); };
+  const shiftMonth = (n: number) => {
+    hSelection();
+    setMonth(v => { const d = new Date(v.y, v.m + n, 1); return { y: d.getFullYear(), m: d.getMonth() }; });
+  };
+
+  const removeTask = (t: StudyTask) =>
+    Alert.alert('Remove from calendar?', `"${t.title}" will be removed, and the planner won't schedule study for it.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove', style: 'destructive', onPress: async () => {
+          try { await deleteTask(t.id, nav.token); load(); }
+          catch (e: any) { Alert.alert("Couldn't remove it", e?.message || 'Please try again.'); }
+        },
+      },
+    ]);
+
+  const deleteSession = (s: SessionRecord) =>
+    Alert.alert('Delete Session', 'Remove this session from history?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete', style: 'destructive', onPress: () => {
+          nav.deleteSession(s.id);
+          setFeed(f => (f ? { ...f, sessions: f.sessions.filter(x => x.id !== s.id) } : f));
+          apiFetch(`/sessions/${s.id}`, nav.token, { method: 'DELETE' })
+            .catch(() => { nav.addSession(s); load(); });
+        },
+      },
+    ]);
+
+  // Start a planned block: Create Session prefilled (docs/planner-frontend.md §3.6).
+  const startBlock = (b: PlanBlock) => {
+    hLight();
+    nav.navigate('CreateSession', {
+      categoryId:  b.categoryId,
+      customName:  b.taskTitle ?? 'Study',
+      minutes:     String(b.durationMinutes),
+      planBlockId: b.id,
+    });
+  };
+
+  // ── Row rendering ──
+  const renderRow = (r: Row) => {
+    if (r.type === 'due') {
+      const t = r.task;
+      return (
+        <View key={r.key} style={[styles.row, styles.rowDue]}>
+          <View style={styles.rowText}>
+            <View style={styles.rowTitleLine}>
+              <View style={[styles.rowDot, { backgroundColor: courseColor(t.categoryId, categories) }]} />
+              <Text style={styles.rowTitle} numberOfLines={1}>{t.title}</Text>
+            </View>
+            <Text style={styles.rowMeta}>
+              {t.status === 'DONE' ? 'Done' : t.deadlineTime ? `Due ${clock12(t.deadlineTime)}` : 'Due'}
+            </Text>
+          </View>
+          <View style={styles.pillDark}><Text style={styles.pillDarkText}>{KIND_LABEL[t.kind]}</Text></View>
+          <TouchableOpacity style={styles.removeBtn} onPress={() => removeTask(t)} accessibilityLabel={`Remove ${t.title}`}>
+            <Ionicons name="close" size={16} color={ui.color.textMuted} />
+          </TouchableOpacity>
+        </View>
+      );
+    }
+
+    if (r.type === 'plan') {
+      const b = r.block;
+      const startable = b.status === 'PLANNED' && b.dateStr >= today;
+      const statusPill =
+        b.status === 'MISSED'      ? { label: 'Missed',      bg: ui.color.danger.bg,  fg: ui.color.danger.text }
+        : b.status === 'SKIPPED'   ? { label: 'Skipped',     bg: ui.color.neutral.bg, fg: ui.color.neutral.text }
+        : b.status === 'IN_PROGRESS' ? { label: 'In progress', bg: ui.color.plan.bg,  fg: ui.color.plan.text }
+        : null;
+      return (
+        <View key={r.key} style={[styles.row, styles.rowPlan]}>
+          <View style={styles.rowText}>
+            <View style={styles.rowTitleLine}>
+              <View style={[styles.rowDot, { backgroundColor: courseColor(b.categoryId, categories) }]} />
+              <Text style={styles.rowTitle} numberOfLines={1}>{b.taskTitle ?? 'Study'}</Text>
+            </View>
+            <Text style={styles.rowMeta}>Planned by AI · {clock12(b.startTime)} · {b.durationMinutes} min</Text>
+          </View>
+          {startable && (
+            <TouchableOpacity style={styles.startBtn} onPress={() => startBlock(b)} accessibilityLabel={`Start ${b.taskTitle ?? 'study block'}`}>
+              <Ionicons name="play" size={10} color={ui.color.onDark} />
+              <Text style={styles.startBtnText}>Start</Text>
+            </TouchableOpacity>
+          )}
+          {statusPill && (
+            <View style={[styles.pill, { backgroundColor: statusPill.bg }]}>
+              <Text style={[styles.pillText, { color: statusPill.fg }]}>{statusPill.label}</Text>
+            </View>
+          )}
+        </View>
+      );
+    }
+
+    const s = r.session;
+    const live = s.status === 'ACTIVE';
+    const scored = s.completed && s.focusScore !== null;
+    const breaks = s.breaksTaken > 0 ? ` · ${s.breaksTaken} break${s.breaksTaken === 1 ? '' : 's'}` : '';
+    return (
+      <TouchableOpacity
+        key={r.key}
+        style={[styles.row, styles.rowDone]}
+        onLongPress={live ? undefined : () => deleteSession(s)}
+        activeOpacity={0.85}
+        accessibilityHint={live ? undefined : 'Long-press to delete'}
+      >
+        <View style={styles.rowText}>
+          <View style={styles.rowTitleLine}>
+            <View style={[styles.rowDot, { backgroundColor: ui.color.inkStrong }]} />
+            <Text style={styles.rowTitle} numberOfLines={1}>{s.title}</Text>
+          </View>
+          <Text style={styles.rowMeta}>
+            {s.duration} min · {s.startTime}{s.endTime ? `–${s.endTime}` : ''}{breaks}
+          </Text>
+        </View>
+        {live ? (
+          <View style={[styles.pill, { backgroundColor: ui.color.plan.bg }]}>
+            <Text style={[styles.pillText, { color: ui.color.plan.text }]}>In progress</Text>
+          </View>
+        ) : scored ? (
+          <View style={styles.pillDark}><Text style={styles.pillDarkText}>{s.focusScore}</Text></View>
+        ) : (
+          <View style={styles.pillOutline}><Text style={styles.pillOutlineText}>Abandoned</Text></View>
+        )}
+      </TouchableOpacity>
+    );
+  };
+
+  // ── Week strip ──
+  const weekDays = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
+  const weekStrip = (
+    <>
+      <View style={styles.navRow}>
+        <TouchableOpacity style={styles.roundBtn} onPress={() => shiftWeek(-1)} accessibilityLabel="Previous week">
+          <Ionicons name="chevron-back" size={15} color={ui.color.ink} />
+        </TouchableOpacity>
+        <Text style={styles.navLabel}>{dayMonth(weekDays[0])} – {dayMonth(weekDays[6])}</Text>
+        <TouchableOpacity style={styles.roundBtn} onPress={() => shiftWeek(1)} accessibilityLabel="Next week">
+          <Ionicons name="chevron-forward" size={15} color={ui.color.ink} />
+        </TouchableOpacity>
+      </View>
+      <View style={styles.weekRow}>
+        {weekDays.map(d => {
+          const sel = view === 'day' && d === selDay;
+          const isToday = d === today;
+          return (
+            <TouchableOpacity
+              key={d}
+              style={styles.weekCell}
+              onPress={() => openDay(d)}
+              accessibilityLabel={longDay(d)}
+              accessibilityState={{ selected: sel }}
+            >
+              <View style={[styles.weekNum, sel && styles.weekNumSel, (isToday || sel) && styles.weekNumRing]}>
+                <Text style={[styles.weekNumText, sel && styles.weekNumTextSel]}>{parseDay(d).getDate()}</Text>
+              </View>
+              <DayMarkers marks={marksFor(d)} size={6} />
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+    </>
   );
 
-  // Streak always computed from ALL sessions (overall consecutive streak)
-  const streak = computeStreak(sessions);
-
-  // Stats + list based on the selected filter period
-  const periodSessions = useMemo(() => filterPeriod(sessions, histFilter), [sessions, histFilter]);
-  const sessionGroups  = useMemo(() => groupByDate(periodSessions),         [periodSessions]);
-
-  const totalCount = periodSessions.length;
-  const doneCount  = periodSessions.filter(s => s.completed).length;
-  const focusHours = computeFocusHours(periodSessions);
-
-  const statCards = [
-    { value: String(totalCount), label: 'Sessions'  },
-    { value: String(doneCount),  label: 'Completed' },
-    { value: focusHours,         label: 'Focus hrs' },
-  ];
+  const monthBlock = (
+    <>
+      <View style={styles.navRow}>
+        <TouchableOpacity style={styles.roundBtn} onPress={() => shiftMonth(-1)} accessibilityLabel="Previous month">
+          <Ionicons name="chevron-back" size={15} color={ui.color.ink} />
+        </TouchableOpacity>
+        <Text style={styles.navLabel}>{monthLabel(month.y, month.m)}</Text>
+        <TouchableOpacity style={styles.roundBtn} onPress={() => shiftMonth(1)} accessibilityLabel="Next month">
+          <Ionicons name="chevron-forward" size={15} color={ui.color.ink} />
+        </TouchableOpacity>
+      </View>
+      <MonthGrid year={month.y} month={month.m} today={today} marks={marksFor} onPick={openDay} />
+    </>
+  );
 
   return (
-    <View style={main.screen}>
-      <GlassBackdrop />
-
-      {/* ── Fixed header ──────────────────────────────────────────────────── */}
-      <View style={main.header}>
-        <TouchableOpacity style={main.backBtn} onPress={nav.openDrawer} activeOpacity={0.7}>
-          <Ionicons name="arrow-back" size={24} color={colors.ink} />
+    <View style={styles.screen}>
+      <View style={styles.header}>
+        <TouchableOpacity style={styles.headerBtn} onPress={nav.openDrawer} accessibilityLabel="Open menu">
+          <Ionicons name="chevron-back" size={22} color={ui.color.ink} />
         </TouchableOpacity>
-        <Text style={main.headerTitle}>Session History</Text>
-        <View style={main.headerSpacer} />
+        <Text style={styles.headerTitle}>Calendar</Text>
+        <TouchableOpacity style={styles.headerBtn} onPress={() => { hLight(); setAddOpen(true); }} accessibilityLabel="Add quiz, exam or assignment">
+          <Ionicons name="add" size={24} color={ui.color.ink} />
+        </TouchableOpacity>
       </View>
 
-      {/* ── Filter tabs ───────────────────────────────────────────────────── */}
-      <View style={main.filterWrap}>
-        {HISTORY_FILTERS.map(f => (
+      <View style={[styles.segment, { marginHorizontal: ui.space.l3 + sidePadding }]}>
+        {VIEWS.map(v => (
           <TouchableOpacity
-            key={f}
-            style={[main.filterBtn, histFilter === f && main.filterBtnOn]}
-            onPress={() => { hSelection(); setHistFilter(f); }}
-            activeOpacity={0.75}
+            key={v.id}
+            style={[styles.segBtn, view === v.id && styles.segBtnOn]}
+            onPress={() => pickView(v.id)}
+            accessibilityState={{ selected: view === v.id }}
           >
-            <Text style={[main.filterTxt, histFilter === f && main.filterTxtOn]}>{f}</Text>
+            <Text style={[styles.segText, view === v.id && styles.segTextOn]}>{v.label}</Text>
           </TouchableOpacity>
         ))}
       </View>
 
-      {/* ── Scrollable body ───────────────────────────────────────────────── */}
-      <ScrollView contentContainerStyle={[main.container, { paddingHorizontal: spacing.xl + sidePadding }]} showsVerticalScrollIndicator={false}>
-
-        {/* Streak + week strip */}
-        <Card style={main.weekCard} padding={spacing.lg}>
-          <View style={main.weekHeader}>
+      <ScrollView
+        contentContainerStyle={[styles.body, { paddingHorizontal: ui.space.l3 + sidePadding }]}
+        showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={ui.color.inkStrong} />}
+      >
+        <Card flat padding={0} style={styles.calCard}>
+          <View style={styles.streakRow}>
             <View>
-              <Text style={main.streakNum}>{streak}</Text>
-              <Text style={main.streakLabel}>day streak</Text>
+              <Text style={styles.streakNum}>{streak}</Text>
+              <Text style={styles.streakLabel}>day streak</Text>
             </View>
-            <View style={main.weekRight}>
-              <Ionicons name="flame" size={32} color={colors.amber} />
-            </View>
+            <Ionicons name="flame" size={22} color={ui.color.inkStrong} />
           </View>
-          <WeekStrip sessions={sessions} />
+          {view === 'month' ? monthBlock : weekStrip}
+          <MarkerLegend />
         </Card>
 
-        {/* Stats row */}
-        <View style={main.statsRow}>
-          {statCards.map(({ value, label }) => (
-            <Card key={label} style={main.statCard} padding={spacing.lg}>
-              <Text style={main.statValue}>{value}</Text>
-              <Text style={main.statLabel}>{label}</Text>
+        <View style={styles.statsRow}>
+          {[
+            { value: sessionCount,   label: 'Sessions' },
+            { value: completedCount, label: 'Completed' },
+            { value: plannedCount,   label: 'Planned ahead' },
+          ].map(s => (
+            <Card key={s.label} flat padding={ui.space.xl} style={styles.statCard}>
+              <Text style={styles.statValue}>{s.value}</Text>
+              <Text style={styles.statLabel}>{s.label}</Text>
             </Card>
           ))}
         </View>
 
-        {/* Dynamic date groups driven by filter */}
-        {sessionGroups.length > 0
-          ? sessionGroups.map(group => (
-              <View key={group.dateStr}>
-                <SectionLabel>{group.label}</SectionLabel>
-                {group.items.map(s => (
-                  <SessionItem
-                    key={s.id}
-                    s={s}
-                    categoryName={categoriesById.get(s.categoryId)}
-                    onDelete={() => {
-                      nav.deleteSession(s.id);
-                      apiFetch(`/sessions/${s.id}`, nav.token, { method: 'DELETE' })
-                        .catch(() => nav.addSession(s));
-                    }}
-                  />
-                ))}
-              </View>
-            ))
-          : <EmptyGroup />}
+        {loading && !feed && <ActivityIndicator color={ui.color.textMuted} style={styles.spinner} />}
 
-        <View style={{ height: 40 }} />
+        {error && (
+          <TouchableOpacity style={styles.emptyBox} onPress={() => { setLoading(true); load(); }}>
+            <Text style={styles.emptyText}>Couldn't load your calendar. Tap to try again.</Text>
+          </TouchableOpacity>
+        )}
+
+        {sections.map(sec => (
+          <View key={sec.day} style={styles.section}>
+            <Text style={styles.sectionLabel}>{dayLabel(sec.day)}</Text>
+            {sec.rows.map(renderRow)}
+          </View>
+        ))}
+
+        {feed && !error && sections.length === 0 && (
+          <View style={styles.emptyBox}>
+            <Text style={styles.emptyText}>
+              Nothing {view === 'day' ? 'on this day' : view === 'week' ? 'this week' : 'this month'}. Tap + to add a quiz, exam or assignment.
+            </Text>
+          </View>
+        )}
       </ScrollView>
+
+      <AddToCalendarSheet
+        visible={addOpen}
+        onClose={() => setAddOpen(false)}
+        onAdded={() => load()}
+        token={nav.token}
+        categories={categories}
+        today={today}
+        marks={d => { const m = marksFor(d); return { due: m.due, plan: m.plan }; }}
+      />
     </View>
   );
 }
 
-// ─── Styles ───────────────────────────────────────────────────────────────────
+const C = ui.color;
 
-/** Week strip */
-const ws = StyleSheet.create({
-  row:          { flexDirection: 'row', justifyContent: 'space-between', marginTop: spacing.lg },
-  col:          { alignItems: 'center', gap: spacing.xxs + 1 },
-  circle:       { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.border, alignItems: 'center', justifyContent: 'center' },
-  circleActive: { backgroundColor: colors.ink },
-  circleToday:  { backgroundColor: colors.white, borderWidth: 1.5, borderColor: colors.ink },
-  letter:       { fontSize: fontSize.sm - 1, fontWeight: '600', color: colors.muted },
-  letterActive: { color: colors.white },
-  letterToday:  { color: colors.ink },
-  todayDot:     { width: 4, height: 4, borderRadius: 2, backgroundColor: colors.ink },
-});
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: C.ground },
 
-/** Session item */
-const sc = StyleSheet.create({
-  card:            { marginBottom: spacing.sm + 2 },
-  row:             { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  left:            { flex: 1, marginRight: spacing.sm },
-  title:           { fontSize: fontSize.md, fontWeight: '600', color: colors.ink, marginBottom: 3 },
-  sub:             { fontSize: fontSize.xs + 1, color: colors.muted },
-  rightCol:        { alignItems: 'flex-end', gap: spacing.sm },
-  scoreBadge:      { backgroundColor: colors.ink, borderRadius: radii.full, paddingVertical: 5, paddingHorizontal: spacing.md },
-  scoreText:       { color: colors.white, fontSize: fontSize.sm, fontWeight: '700' },
-  incompleteBadge: { borderWidth: 1.5, borderColor: colors.border, borderRadius: radii.full, paddingVertical: 5, paddingHorizontal: spacing.md },
-  incompleteText:  { color: colors.mutedLight, fontSize: fontSize.xs, fontWeight: '500' },
-  deleteBtn:       { padding: 2 },
-  empty:           { alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xl, opacity: 0.6 },
-  emptyText:       { fontSize: fontSize.sm, color: colors.mutedLight },
-});
+  header: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    paddingHorizontal: ui.space.xl,
+    paddingTop: Platform.OS === 'ios' ? 50 : 30,
+    height: (Platform.OS === 'ios' ? 50 : 30) + 64,
+  },
+  headerBtn:   { width: ui.hit, height: ui.hit, alignItems: 'center', justifyContent: 'center' },
+  headerTitle: { ...ui.type.title, color: C.ink },
 
-/** Screen layout */
-const main = StyleSheet.create({
-  screen:       { flex: 1, backgroundColor: colors.bg },
-  header:       { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.xl, paddingTop: Platform.OS === 'ios' ? 60 : 44, paddingBottom: spacing.sm, backgroundColor: colors.bg },
-  backBtn:      { width: 40, height: 40, justifyContent: 'center' },
-  headerTitle:  { fontSize: fontSize.xl, fontWeight: '700', color: colors.ink },
-  headerSpacer: { width: 40 },
-  filterWrap:   { flexDirection: 'row', marginHorizontal: spacing.xl, marginBottom: spacing.md, backgroundColor: colors.border, borderRadius: radii.full, padding: 3 },
-  filterBtn:    { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: radii.full },
-  filterBtnOn:  { backgroundColor: colors.ink },
-  filterTxt:    { fontSize: fontSize.sm, fontWeight: '600', color: colors.muted },
-  filterTxtOn:  { color: colors.white },
-  container:    { paddingHorizontal: spacing.xl, paddingTop: spacing.sm },
+  segment: {
+    flexDirection: 'row', gap: ui.space.xs, padding: ui.space.xs,
+    backgroundColor: C.segment, borderRadius: ui.radius.pill,
+  },
+  segBtn:    { flex: 1, height: 36, borderRadius: ui.radius.pill, alignItems: 'center', justifyContent: 'center' },
+  segBtnOn:  { backgroundColor: C.inkStrong },
+  segText:   { ...ui.type.buttonSm, color: C.ink },
+  segTextOn: { color: C.onDark },
 
-  weekCard:    { marginBottom: spacing.md },
-  weekHeader:  { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
-  weekRight:   { justifyContent: 'center', alignItems: 'center' },
-  streakNum:   { fontSize: 40, fontWeight: '800', color: colors.ink, lineHeight: 44 },
-  streakLabel: { fontSize: fontSize.xs, fontWeight: '600', color: colors.muted, letterSpacing: 0.5, marginTop: 1 },
+  body: { paddingTop: ui.space.xl, paddingBottom: 40, gap: ui.space.lg },
 
-  statsRow:  { flexDirection: 'row', gap: spacing.sm + 2, marginBottom: spacing.xs },
-  statCard:  { flex: 1 },
-  statValue: { fontSize: 22, fontWeight: '700', color: colors.ink, marginBottom: 2 },
-  statLabel: { fontSize: fontSize.xs, color: colors.muted },
+  calCard:     { paddingTop: ui.space.xxl, paddingHorizontal: ui.space.xxl, paddingBottom: ui.space.xl },
+  streakRow:   { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' },
+  streakNum:   { ...ui.type.display, color: C.ink },
+  streakLabel: { ...ui.type.caption, color: C.textMuted, marginTop: ui.space.xs },
+
+  navRow:   { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: ui.space.xl },
+  navLabel: { ...ui.type.buttonSm, color: C.ink },
+  roundBtn: {
+    width: 32, height: 32, borderRadius: 16, backgroundColor: C.ground,
+    alignItems: 'center', justifyContent: 'center',
+  },
+
+  weekRow:  { flexDirection: 'row', gap: ui.space.xs, marginTop: ui.space.lg },
+  weekCell: { flex: 1, height: 58, alignItems: 'center', gap: 5 },
+  weekNum: {
+    width: 32, height: 32, borderRadius: 16, borderWidth: 2, borderColor: C.track,
+    backgroundColor: C.surface, alignItems: 'center', justifyContent: 'center',
+  },
+  weekNumRing:    { borderColor: C.inkStrong },
+  weekNumSel:     { backgroundColor: C.inkStrong },
+  weekNumText:    { fontSize: 12, fontWeight: '700', color: C.ink },
+  weekNumTextSel: { color: C.onDark },
+
+  statsRow:  { flexDirection: 'row', gap: ui.space.md },
+  statCard:  { flex: 1, borderRadius: ui.radius.lg },
+  statValue: { fontSize: 18, fontWeight: '700', color: C.ink },
+  statLabel: { fontSize: 11, color: C.textMuted },
+
+  spinner: { paddingVertical: ui.space.l6 },
+
+  section:      { gap: ui.space.md },
+  sectionLabel: { ...ui.type.capsLabel, color: C.textMuted, paddingTop: ui.space.md, paddingHorizontal: ui.space.xs },
+
+  row: {
+    flexDirection: 'row', alignItems: 'center', gap: ui.space.xl,
+    paddingVertical: ui.space.xl, paddingHorizontal: ui.space.xxl,
+    borderRadius: ui.radius.xl, borderWidth: 1,
+  },
+  rowDue:  { backgroundColor: C.due.bg, borderColor: C.due.border },
+  rowPlan: { backgroundColor: C.surface, borderColor: C.plan.border, borderStyle: 'dashed' },
+  rowDone: { backgroundColor: C.surface, borderColor: C.surface },
+  rowText:      { flex: 1, minWidth: 0 },
+  rowTitleLine: { flexDirection: 'row', alignItems: 'center', gap: ui.space.sm },
+  rowDot:       { width: 8, height: 8, borderRadius: 4 },
+  rowTitle:     { ...ui.type.itemTitle, color: C.ink, flexShrink: 1 },
+  rowMeta:      { ...ui.type.caption, color: C.textMuted, marginTop: 3 },
+
+  pill:            { paddingVertical: 4, paddingHorizontal: 9, borderRadius: ui.radius.pill },
+  pillText:        { fontSize: 11, fontWeight: '700' },
+  pillDark:        { paddingVertical: 4, paddingHorizontal: 9, borderRadius: ui.radius.pill, backgroundColor: C.inkStrong },
+  pillDarkText:    { fontSize: 11, fontWeight: '700', color: C.onDark },
+  pillOutline: {
+    paddingVertical: 4, paddingHorizontal: 9, borderRadius: ui.radius.pill,
+    borderWidth: 1, borderColor: C.borderStrong, backgroundColor: C.surface,
+  },
+  pillOutlineText: { fontSize: 11, fontWeight: '700', color: C.textMuted },
+  removeBtn:       { width: 30, height: 30, alignItems: 'center', justifyContent: 'center', marginRight: -ui.space.sm },
+  startBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: ui.space.xs,
+    height: 32, paddingHorizontal: ui.space.xl, borderRadius: ui.radius.pill, backgroundColor: C.inkStrong,
+  },
+  startBtnText: { fontSize: 12, fontWeight: '600', color: C.onDark },
+
+  emptyBox: {
+    padding: ui.space.l3, borderRadius: ui.radius.xl,
+    borderWidth: 1, borderStyle: 'dashed', borderColor: C.borderStrong,
+  },
+  emptyText: { ...ui.type.bodySm, color: C.textMuted, textAlign: 'center' },
 });

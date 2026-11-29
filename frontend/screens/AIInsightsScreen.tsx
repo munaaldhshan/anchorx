@@ -1,6 +1,7 @@
 // frontend/screens/AIInsightsScreen.tsx
-// Personalized productivity insights from /api/ai/insights, styled to match
-// the Dashboard (ink-on-light, dark hero card, yellow accent).
+// Screen 1 of the "AI Insights + Study" design: personalized insights from
+// /api/ai/insights plus an "Up next" card (next deadline + next planned study
+// block) from /api/planner/calendar.
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
@@ -14,24 +15,20 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import Card from '../components/Card';
-import GlassBackdrop from '../components/GlassBackdrop';
-import SectionLabel from '../components/SectionLabel';
 import PillBadge from '../components/PillBadge';
+import AddToCalendarSheet from '../components/AddToCalendarSheet';
+import AssistantChooserSheet, { type AssistantKind } from '../components/AssistantChooserSheet';
+import FocusCoachSheet from '../components/FocusCoachSheet';
 import { NavProps } from '../App';
 import { apiFetch } from '../api/client';
-import { colors, spacing, radii, fontSize } from '../constants/theme';
+import { getCalendar, type PlanBlock, type StudyTask } from '../api/planner';
+import { toDateStr } from '../store/sessions';
+import { ui, courseColor } from '../constants/theme';
 import { useResponsive } from '../utils/responsive';
 
 type Insight = {
   bestProductiveHour: number;
   optimalDuration: number;
-  suggestedSchedule: Array<{
-    day: string;
-    startHour: number;
-    durationMinutes: number;
-    confidence: number;
-    categoryName: string;
-  }>;
   distractionRisk: {
     score: number;
     level: 'low' | 'medium' | 'high';
@@ -52,22 +49,19 @@ type InsightResponse = {
   sessionsNeeded?: number;
 };
 
-const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+type UpNext = { deadline: StudyTask | null; block: PlanBlock | null; today: string };
 
 const formatHour = (h: number) => {
   const hour = h % 12 === 0 ? 12 : h % 12;
-  const ampm = h < 12 ? 'AM' : 'PM';
-  return `${hour}:00 ${ampm}`;
+  return `${hour}:00 ${h < 12 ? 'AM' : 'PM'}`;
 };
 
-// Raw model confidence (0-1) reads better as a word than as "83%".
-const confidenceWord = (c: number) => (c >= 0.75 ? 'High' : c >= 0.45 ? 'Medium' : 'Low');
-
-const riskMeta = (level: string) => {
-  const l = level.toLowerCase();
-  if (l === 'low')    return { color: colors.success, label: 'LOW RISK' };
-  if (l === 'medium') return { color: colors.amber,   label: 'MEDIUM RISK' };
-  return { color: colors.danger, label: 'HIGH RISK' };
+/** "16:30" → "4:30 PM" */
+const formatClock = (hhmm: string) => {
+  const [h, m] = hhmm.split(':').map(Number);
+  if (!Number.isFinite(h)) return hhmm;
+  const hour = h % 12 === 0 ? 12 : h % 12;
+  return `${hour}:${String(m || 0).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
 };
 
 const sentenceCase = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
@@ -81,6 +75,13 @@ const timeAgo = (iso: string) => {
   return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 };
 
+/** Whole days from `from` to `to` (both YYYY-MM-DD). */
+const daysBetween = (from: string, to: string) =>
+  Math.round((new Date(`${to}T12:00:00`).getTime() - new Date(`${from}T12:00:00`).getTime()) / 86_400_000);
+const inDays = (n: number) => (n <= 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
+const weekdayShort = (dateStr: string) =>
+  new Date(`${dateStr}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short' });
+
 export default function AIInsightsScreen({ nav }: { nav: NavProps }) {
   const { sidePadding } = useResponsive();
   const [insight, setInsight] = useState<Insight | null>(null);
@@ -91,9 +92,23 @@ export default function AIInsightsScreen({ nav }: { nav: NavProps }) {
   const [needsMoreData, setNeedsMoreData] = useState(false);
   const [stale, setStale] = useState(false);
   const [sessionProgress, setSessionProgress] = useState<{ count: number; needed: number } | null>(null);
+  const [upNext, setUpNext] = useState<UpNext | null>(null);
+  const [upNextError, setUpNextError] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [chooserOpen, setChooserOpen] = useState(false);
+  const [coachOpen, setCoachOpen] = useState(false);
+
+  // iOS can't present a sheet while another is still closing, so the next one
+  // opens once the chooser has gone.
+  const pickAssistant = (kind: AssistantKind) => {
+    setChooserOpen(false);
+    if (kind === 'coach') setTimeout(() => setCoachOpen(true), 350);
+    else nav.navigate('Subjects');
+  };
 
   const name    = nav.user.name !== 'User' ? nav.user.name : (nav.params.name ?? 'User');
   const initial = name.charAt(0).toUpperCase();
+  const categories = nav.user.categories ?? [];
 
   const fetchInsight = useCallback(async () => {
     if (!nav.token) return;
@@ -131,6 +146,28 @@ export default function AIInsightsScreen({ nav }: { nav: NavProps }) {
     }
   }, [nav]);
 
+  // "Up next": the next deadline and the next planned block, two weeks ahead.
+  const fetchUpNext = useCallback(async () => {
+    if (!nav.token) return;
+    const now = new Date();
+    const end = new Date(now);
+    end.setDate(end.getDate() + 14);
+    try {
+      const feed  = await getCalendar(toDateStr(now), toDateStr(end), nav.token);
+      const today = feed.today;
+      const deadline = feed.deadlines
+        .filter(d => d.status === 'OPEN' && d.deadline >= today)
+        .sort((a, b) => (a.deadline + (a.deadlineTime ?? '')).localeCompare(b.deadline + (b.deadlineTime ?? '')))[0] ?? null;
+      const block = feed.blocks
+        .filter(b => b.status === 'PLANNED' && b.dateStr >= today)
+        .sort((a, b) => a.dateStr.localeCompare(b.dateStr) || a.startMinute - b.startMinute)[0] ?? null;
+      setUpNext({ deadline, block, today });
+      setUpNextError(false);
+    } catch {
+      setUpNextError(true);
+    }
+  }, [nav.token]);
+
   const regenerate = useCallback(async () => {
     if (!nav.token || generating) return;
     setGenerating(true);
@@ -164,31 +201,34 @@ export default function AIInsightsScreen({ nav }: { nav: NavProps }) {
 
   useEffect(() => {
     fetchInsight();
-  }, [fetchInsight]);
+    fetchUpNext();
+  }, [fetchInsight, fetchUpNext]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
     fetchInsight();
-  }, [fetchInsight]);
+    fetchUpNext();
+  }, [fetchInsight, fetchUpNext]);
 
-  // Schedule, cleaned for display: valid days only, ordered starting from
-  // today (so the next relevant slot is on top), capped at 5.
-  const todayIdx = new Date().getDay();
-  const schedule = (insight?.suggestedSchedule ?? [])
-    .filter(s => DAYS.includes(s.day))
-    .sort((a, b) => ((DAYS.indexOf(a.day) - todayIdx + 7) % 7) - ((DAYS.indexOf(b.day) - todayIdx + 7) % 7))
-    .slice(0, 5);
+  // Start a planned block: Create Session prefilled (docs/planner-frontend.md §3.6).
+  const startBlock = (b: PlanBlock) =>
+    nav.navigate('CreateSession', {
+      categoryId:  b.categoryId,
+      customName:  b.taskTitle ?? 'Study',
+      minutes:     String(b.durationMinutes),
+      planBlockId: b.id,
+    });
 
-  const risk = insight ? riskMeta(insight.distractionRisk.level) : null;
+  const letterFor = (categoryId: string | null) =>
+    (categories.find(c => c.id === categoryId)?.name ?? 'Study').charAt(0).toUpperCase();
 
-  // ── Header (mirrors History / Create Session: back-arrow drawer + centered title) ──
   const header = (
     <View style={styles.header}>
-      <TouchableOpacity style={styles.backBtn} onPress={nav.openDrawer} activeOpacity={0.7}>
-        <Ionicons name="arrow-back" size={24} color={colors.ink} />
+      <TouchableOpacity style={styles.headerBtn} onPress={nav.openDrawer} accessibilityLabel="Open menu">
+        <Ionicons name="chevron-back" size={22} color={ui.color.ink} />
       </TouchableOpacity>
       <Text style={styles.headerTitle}>AI Insights</Text>
-      <TouchableOpacity style={styles.avatar} onPress={() => nav.navigate('Profile')}>
+      <TouchableOpacity style={styles.avatar} onPress={() => nav.navigate('Profile')} accessibilityLabel="Profile">
         <Text style={styles.avatarText}>{initial}</Text>
       </TouchableOpacity>
     </View>
@@ -198,262 +238,351 @@ export default function AIInsightsScreen({ nav }: { nav: NavProps }) {
     return (
       <View style={styles.screen}>
         {header}
-        <View style={[styles.center, styles.loadingFill]}>
-          <ActivityIndicator size="large" color={colors.ink} />
+        <View style={styles.loadingFill}>
+          <ActivityIndicator size="large" color={ui.color.inkStrong} />
           <Text style={styles.loadingText}>Analyzing your sessions…</Text>
         </View>
       </View>
     );
   }
 
+  const riskLevel = insight?.distractionRisk.level.toLowerCase();
+  const riskLabel = riskLevel === 'low' ? 'LOW RISK' : riskLevel === 'medium' ? 'MEDIUM RISK' : 'HIGH RISK';
+  const riskScore = insight ? Math.min(100, Math.max(0, insight.distractionRisk.score)) : 0;
+
+  // ── Up next card ─────────────────────────────────────────────────────────
+  const upNextCard = (
+    <Card flat padding={0} style={styles.upNextCard}>
+      <View style={styles.upNextHead}>
+        <Text style={styles.capsLabel}>UP NEXT</Text>
+        <TouchableOpacity
+          style={styles.addChip}
+          onPress={() => setAddOpen(true)}
+          activeOpacity={0.75}
+          accessibilityLabel="Add quiz, exam or assignment"
+        >
+          <Ionicons name="add" size={15} color={ui.color.ink} />
+          <Text style={styles.addChipText}>Add</Text>
+        </TouchableOpacity>
+      </View>
+
+      {!upNext && !upNextError && <ActivityIndicator color={ui.color.textMuted} style={styles.upNextSpinner} />}
+
+      {upNextError && <Text style={styles.upNextNote}>Couldn't load your calendar. Pull down to try again.</Text>}
+
+      {upNext?.deadline && (() => {
+        const d = upNext.deadline;
+        const n = daysBetween(upNext.today, d.deadline);
+        return (
+          <View style={[styles.upRow, styles.upRowDue]}>
+            <View style={[styles.letterTile, { backgroundColor: courseColor(d.categoryId, categories) }]}>
+              <Text style={styles.letterText}>{letterFor(d.categoryId)}</Text>
+            </View>
+            <View style={styles.upRowText}>
+              <Text style={styles.itemTitle} numberOfLines={1}>{d.title}</Text>
+              <Text style={styles.itemMeta}>Due {weekdayShort(d.deadline)} · {inDays(n)}</Text>
+            </View>
+          </View>
+        );
+      })()}
+
+      {upNext?.block && (() => {
+        const b = upNext.block;
+        const when = b.dateStr === upNext.today ? 'today' : weekdayShort(b.dateStr);
+        return (
+          <View style={[styles.upRow, styles.upRowPlan]}>
+            <View style={[styles.letterTile, { backgroundColor: courseColor(b.categoryId, categories) }]}>
+              <Text style={styles.letterText}>{letterFor(b.categoryId)}</Text>
+            </View>
+            <View style={styles.upRowText}>
+              <Text style={styles.itemTitle} numberOfLines={1}>{b.taskTitle ?? 'Study'}</Text>
+              <Text style={styles.itemMeta}>Planned by AI · {when} · {formatClock(b.startTime)}</Text>
+            </View>
+            <TouchableOpacity
+              style={styles.playBtn}
+              onPress={() => startBlock(b)}
+              accessibilityLabel={`Start ${b.taskTitle ?? 'study block'}`}
+            >
+              <Ionicons name="play" size={13} color={ui.color.onDark} style={styles.playIcon} />
+            </TouchableOpacity>
+          </View>
+        );
+      })()}
+
+      {upNext && !upNext.deadline && !upNext.block && (
+        <Text style={styles.upNextNote}>Nothing coming up in the next two weeks.</Text>
+      )}
+
+      <TouchableOpacity style={styles.outlineBtn} onPress={() => nav.navigate('History')} activeOpacity={0.75}>
+        <Text style={styles.outlineBtnText}>Open calendar</Text>
+        <Ionicons name="chevron-forward" size={15} color={ui.color.ink} />
+      </TouchableOpacity>
+    </Card>
+  );
+
   return (
     <View style={styles.screen}>
-      <GlassBackdrop />
       {header}
       <ScrollView
-        contentContainerStyle={[styles.container, { paddingHorizontal: spacing.xl + sidePadding }]}
+        contentContainerStyle={[styles.container, { paddingHorizontal: ui.space.l3 + sidePadding }]}
         showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.ink} />}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={ui.color.inkStrong} />}
       >
-      {/* ── Empty state — not enough data ──────────────────────────────────── */}
-      {needsMoreData && (
-        <Card style={styles.centerCard} padding={spacing.xxl}>
-          <View style={styles.emptyIconCircle}>
-            <Ionicons name="sparkles-outline" size={26} color={colors.white} />
-          </View>
-          <Text style={styles.emptyTitle}>Not enough data yet</Text>
-          <Text style={styles.emptyText}>
-            {sessionProgress
-              ? `You've completed ${sessionProgress.count} of ${sessionProgress.needed} sessions needed. Finish a few more and you'll get personalized insights about your productivity patterns.`
-              : "Complete at least 3 focus sessions and you'll get personalized insights about your productivity patterns."}
-          </Text>
-          <TouchableOpacity style={styles.inkBtn} onPress={() => nav.navigate('CreateSession')}>
-            <Text style={styles.inkBtnText}>Start a session</Text>
-          </TouchableOpacity>
-        </Card>
-      )}
-
-      {/* ── Error state ────────────────────────────────────────────────────── */}
-      {error && !needsMoreData && (
-        <Card style={styles.centerCard} padding={spacing.xxl}>
-          <Ionicons name="cloud-offline-outline" size={32} color={colors.muted} />
-          <Text style={styles.errorText}>{error}</Text>
-          <TouchableOpacity style={styles.outlineBtn} onPress={fetchInsight}>
-            <Text style={styles.outlineBtnText}>Try again</Text>
-          </TouchableOpacity>
-        </Card>
-      )}
-
-      {/* ── Insight content ────────────────────────────────────────────────── */}
-      {insight && !needsMoreData && (
-        <>
-          {stale && (
-            <View style={styles.staleBanner}>
-              <Ionicons name="time-outline" size={15} color={colors.amber} />
-              <Text style={styles.staleText}>
-                Based on older data — complete more sessions for a fresh analysis.
-              </Text>
+        {/* ── Not enough data ─────────────────────────────────────────────── */}
+        {needsMoreData && (
+          <Card flat style={styles.centerCard} padding={ui.space.l6}>
+            <View style={styles.emptyIcon}>
+              <Ionicons name="sparkles-outline" size={24} color={ui.color.onDark} />
             </View>
-          )}
-
-          {/* Hero insight (dark, like the Dashboard score card) */}
-          <Card dark style={styles.mb14} padding={22}>
-            <View style={styles.heroHeader}>
-              <Ionicons name="sparkles" size={13} color={colors.yellow} />
-              <SectionLabel noTopMargin style={styles.heroLabel}>Your AI Insight</SectionLabel>
-            </View>
-            <Text style={styles.heroText}>{insight.insightText}</Text>
+            <Text style={styles.emptyTitle}>Not enough data yet</Text>
+            <Text style={styles.emptyText}>
+              {sessionProgress
+                ? `You've completed ${sessionProgress.count} of ${sessionProgress.needed} sessions needed. Finish a few more and you'll get personalized insights about your productivity patterns.`
+                : "Complete at least 3 focus sessions and you'll get personalized insights about your productivity patterns."}
+            </Text>
+            <TouchableOpacity style={styles.primaryBtn} onPress={() => nav.navigate('CreateSession')}>
+              <Text style={styles.primaryBtnText}>Start a session</Text>
+            </TouchableOpacity>
           </Card>
+        )}
 
-          {/* Key numbers */}
-          <View style={styles.statsRow}>
-            <Card style={styles.statCard} padding={spacing.lg}>
-              <Text style={styles.statValue}>{formatHour(insight.bestProductiveHour)}</Text>
-              <Text style={styles.statLabel}>Peak hour</Text>
-            </Card>
-            <Card style={styles.statCard} padding={spacing.lg}>
-              <Text style={styles.statValue}>{insight.optimalDuration} min</Text>
-              <Text style={styles.statLabel}>Best session length</Text>
-            </Card>
-          </View>
+        {/* ── Error ──────────────────────────────────────────────────────── */}
+        {error && !needsMoreData && (
+          <Card flat style={styles.centerCard} padding={ui.space.l6}>
+            <Ionicons name="cloud-offline-outline" size={30} color={ui.color.textMuted} />
+            <Text style={styles.errorText}>{error}</Text>
+            <TouchableOpacity style={[styles.outlineBtn, styles.outlineBtnCompact]} onPress={fetchInsight}>
+              <Text style={styles.outlineBtnText}>Try again</Text>
+            </TouchableOpacity>
+          </Card>
+        )}
 
-          {/* Distraction risk */}
-          <SectionLabel>Distraction risk</SectionLabel>
-          <Card style={styles.mb14} padding={18}>
-            <View style={styles.riskHeader}>
-              <PillBadge label={risk!.label} bg={colors.ink} color={colors.white} dot dotColor={risk!.color} caps />
-              <Text style={styles.riskScore}>
-                {insight.distractionRisk.score}
-                <Text style={styles.riskScoreMax}> /100</Text>
-              </Text>
-            </View>
-            <View style={styles.riskTrack}>
-              <View
-                style={[
-                  styles.riskFill,
-                  { width: `${Math.min(100, Math.max(0, insight.distractionRisk.score))}%` as any,
-                    backgroundColor: risk!.color },
-                ]}
-              />
-            </View>
-            {insight.distractionRisk.factors.length > 0 && (
-              <View style={styles.factorList}>
-                {insight.distractionRisk.factors.map((f, i) => (
-                  <View key={i} style={styles.factorRow}>
-                    <View style={styles.factorDot} />
-                    <Text style={styles.factorText}>{sentenceCase(f)}</Text>
-                  </View>
-                ))}
+        {/* ── Insight ────────────────────────────────────────────────────── */}
+        {insight && !needsMoreData && (
+          <>
+            {stale && (
+              <View style={styles.staleBanner}>
+                <Ionicons name="time-outline" size={15} color={ui.color.due.icon} />
+                <Text style={styles.staleText}>Based on older data — complete more sessions for a fresh analysis.</Text>
               </View>
             )}
-          </Card>
 
-          {/* Suggested schedule */}
-          {schedule.length > 0 && (
-            <>
-              <SectionLabel>Suggested schedule</SectionLabel>
-              {schedule.map((slot, i) => {
-                const isToday = DAYS.indexOf(slot.day) === todayIdx;
-                return (
-                  <Card key={i} style={styles.scheduleCard} padding={spacing.lg}>
-                    <View style={[styles.dayBadge, isToday && styles.dayBadgeToday]}>
-                      <Text style={[styles.dayBadgeText, isToday && styles.dayBadgeTextToday]}>
-                        {slot.day.slice(0, 3).toUpperCase()}
-                      </Text>
-                    </View>
-                    <View style={styles.scheduleInfo}>
-                      <Text style={styles.scheduleDay}>{isToday ? 'Today' : slot.day}</Text>
-                      <Text style={styles.scheduleTime}>
-                        {slot.categoryName ? `${slot.categoryName} · ` : ''}{formatHour(slot.startHour)} · {slot.durationMinutes} min
-                      </Text>
-                    </View>
-                    <Text style={styles.confidenceText}>
-                      {confidenceWord(slot.confidence).toUpperCase()}
-                    </Text>
-                  </Card>
-                );
-              })}
-              <Text style={styles.confidenceHint}>
-                Confidence reflects how strongly your past sessions support each slot.
-              </Text>
-            </>
-          )}
+            <Card flat dark style={styles.hero} padding={ui.space.l4}>
+              <View style={styles.heroLabelRow}>
+                <Ionicons name="sparkles" size={13} color={ui.color.accent} />
+                <Text style={[styles.capsLabel, styles.heroLabel]}>YOUR AI INSIGHT</Text>
+              </View>
+              <Text style={styles.heroText}>{insight.insightText}</Text>
+            </Card>
 
-          {/* Regenerate */}
-          <TouchableOpacity
-            style={[styles.inkBtn, styles.regenerateBtn, generating && styles.btnDisabled]}
-            onPress={regenerate}
-            disabled={generating}
-            activeOpacity={0.8}
-          >
-            {generating ? (
-              <ActivityIndicator color={colors.white} />
-            ) : (
-              <>
-                <Ionicons name="refresh" size={17} color={colors.white} />
-                <Text style={styles.inkBtnText}>Regenerate insights</Text>
-              </>
-            )}
-          </TouchableOpacity>
+            <View style={styles.statsRow}>
+              <Card flat style={styles.statCard} padding={0}>
+                <Text style={styles.statValue}>{formatHour(insight.bestProductiveHour)}</Text>
+                <Text style={styles.statLabel}>Peak hour</Text>
+              </Card>
+              <Card flat style={styles.statCard} padding={0}>
+                <Text style={styles.statValue}>{insight.optimalDuration} min</Text>
+                <Text style={styles.statLabel}>Best session length</Text>
+              </Card>
+            </View>
 
-          <Text style={styles.timestamp}>
-            {insight.source === 'fallback' ? 'Estimated from your stats · ' : ''}Updated {timeAgo(insight.generatedAt)}
-          </Text>
-        </>
-      )}
+            <Card flat style={styles.riskCard} padding={0}>
+              <Text style={styles.capsLabel}>DISTRACTION RISK</Text>
+              <View style={styles.riskHeader}>
+                <PillBadge label={riskLabel} bg={ui.color.inkStrong} color={ui.color.onDark} caps />
+                <Text style={styles.riskScore}>
+                  {insight.distractionRisk.score}
+                  <Text style={styles.riskScoreMax}>/100</Text>
+                </Text>
+              </View>
+              <View style={styles.riskTrack}>
+                <View style={[styles.riskFill, { width: `${riskScore}%` }]} />
+              </View>
+              {insight.distractionRisk.factors.length > 0 && (
+                <Text style={styles.riskFactors}>
+                  {insight.distractionRisk.factors.map(sentenceCase).join(' · ')}
+                </Text>
+              )}
+            </Card>
+          </>
+        )}
+
+        {upNextCard}
+
+        {insight && !needsMoreData && (
+          <>
+            <TouchableOpacity
+              style={[styles.primaryBtn, styles.regenerateBtn, generating && styles.btnDisabled]}
+              onPress={regenerate}
+              disabled={generating}
+              activeOpacity={0.85}
+            >
+              {generating ? (
+                <ActivityIndicator color={ui.color.onDark} />
+              ) : (
+                <>
+                  <Ionicons name="refresh" size={17} color={ui.color.onDark} />
+                  <Text style={styles.primaryBtnText}>Regenerate insights</Text>
+                </>
+              )}
+            </TouchableOpacity>
+            <Text style={styles.timestamp}>
+              {insight.source === 'fallback' ? 'Based on your data · ' : ''}Updated {timeAgo(insight.generatedAt)}
+            </Text>
+          </>
+        )}
       </ScrollView>
+
+      {/* Assistant chooser (Focus Coach / Subject Assistant). Sits above the
+          session pill when a session is running. */}
+      <TouchableOpacity
+        style={[styles.fab, nav.hasLiveSession && styles.fabRaised]}
+        onPress={() => setChooserOpen(true)}
+        activeOpacity={0.85}
+        accessibilityLabel="Open assistant"
+      >
+        <Ionicons name="chatbubble-outline" size={25} color={ui.color.onDark} />
+        <View style={styles.fabBadge} />
+      </TouchableOpacity>
+
+      <AddToCalendarSheet
+        visible={addOpen}
+        onClose={() => setAddOpen(false)}
+        onAdded={() => fetchUpNext()}
+        token={nav.token}
+        categories={categories}
+        today={upNext?.today ?? toDateStr(new Date())}
+      />
+
+      <AssistantChooserSheet
+        visible={chooserOpen}
+        onClose={() => setChooserOpen(false)}
+        onPick={pickAssistant}
+      />
+
+      {/* The conversation stays while this screen is open; reopening continues it. */}
+      <FocusCoachSheet visible={coachOpen} onClose={() => setCoachOpen(false)} token={nav.token} />
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  screen:    { flex: 1, backgroundColor: colors.bg },
-  container: { paddingHorizontal: spacing.xl, paddingTop: spacing.sm, paddingBottom: 52 },
-  center:    { justifyContent: 'center', alignItems: 'center' },
-  loadingFill: { flex: 1 },
-  loadingText: { marginTop: spacing.sm, color: colors.muted, fontSize: fontSize.sm },
+const C = ui.color;
 
+const styles = StyleSheet.create({
+  screen:      { flex: 1, backgroundColor: C.ground },
+  container:   { paddingTop: 0, paddingBottom: 120, gap: ui.space.xl },
+  loadingFill: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  loadingText: { ...ui.type.bodySm, marginTop: ui.space.md, color: C.textMuted },
+
+  // Header: back · centered title · avatar (64 tall, like the design)
   header: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    paddingHorizontal: spacing.xl,
-    paddingTop: Platform.OS === 'ios' ? 60 : 44,
-    paddingBottom: spacing.sm, backgroundColor: colors.bg,
+    paddingHorizontal: ui.space.xl,
+    paddingTop: Platform.OS === 'ios' ? 50 : 30,
+    height: (Platform.OS === 'ios' ? 50 : 30) + 64,
+    backgroundColor: C.ground,
   },
-  backBtn:     { width: 40, height: 40, justifyContent: 'center' },
-  headerTitle: { fontSize: fontSize.xl, fontWeight: '700', color: colors.ink },
-  avatar:      { width: 38, height: 38, borderRadius: 19, backgroundColor: colors.ink, justifyContent: 'center', alignItems: 'center' },
-  avatarText:  { color: colors.white, fontWeight: '700', fontSize: fontSize.md },
-
-  mb14: { marginBottom: 14 },
-
-  // Empty / error
-  centerCard:      { alignItems: 'center', marginBottom: 14 },
-  emptyIconCircle: {
-    width: 56, height: 56, borderRadius: 28, backgroundColor: colors.ink,
-    justifyContent: 'center', alignItems: 'center', marginBottom: spacing.lg,
+  headerBtn:   { width: ui.hit, height: ui.hit, alignItems: 'center', justifyContent: 'center' },
+  headerTitle: { ...ui.type.title, color: C.ink },
+  avatar: {
+    width: 36, height: 36, borderRadius: 18, marginRight: ui.space.xs,
+    backgroundColor: C.inkStrong, alignItems: 'center', justifyContent: 'center',
   },
-  emptyTitle: { fontSize: fontSize.lg, fontWeight: '700', color: colors.ink, marginBottom: spacing.xs },
-  emptyText:  { fontSize: fontSize.sm, color: colors.muted, textAlign: 'center', lineHeight: 20, marginBottom: spacing.xl },
-  errorText:  { fontSize: fontSize.sm, color: colors.inkSoft, textAlign: 'center', lineHeight: 20, marginVertical: spacing.lg },
+  avatarText:  { ...ui.type.itemTitle, color: C.onDark },
 
-  // Stale banner (matches the amber note style used elsewhere)
-  staleBanner: {
-    flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
-    backgroundColor: '#C3CAD4', borderRadius: radii.md,
-    paddingVertical: spacing.sm + 2, paddingHorizontal: spacing.md, marginBottom: 14,
-  },
-  staleText: { flex: 1, fontSize: fontSize.xs, color: '#2F2F2F', lineHeight: 16 },
+  capsLabel:   { ...ui.type.capsLabel, color: C.textMuted },
 
   // Hero
-  heroHeader: { flexDirection: 'row', alignItems: 'center', gap: 5, marginBottom: 10 },
-  heroLabel:  { color: colors.mutedLight, marginBottom: 0 },
-  heroText:   { color: colors.white, fontSize: fontSize.md + 1, lineHeight: 24 },
+  hero:         { borderRadius: ui.radius.xxl },
+  heroLabelRow: { flexDirection: 'row', alignItems: 'center', gap: ui.space.sm },
+  heroLabel:    { color: C.onDarkMuted },
+  heroText:     { ...ui.type.lead, color: C.onDark, marginTop: ui.space.lg },
 
-  // Key numbers
-  statsRow:  { flexDirection: 'row', gap: 10, marginBottom: 14 },
-  statCard:  { flex: 1 },
-  statValue: { fontSize: 22, fontWeight: 'bold', color: colors.ink, marginBottom: 2 },
-  statLabel: { fontSize: fontSize.xs, color: colors.muted },
+  // Stats
+  statsRow:  { flexDirection: 'row', gap: ui.space.xl },
+  statCard:  { flex: 1, paddingVertical: ui.space.xxl, paddingHorizontal: ui.space.l3 },
+  statValue: { ...ui.type.stat, color: C.ink },
+  statLabel: { ...ui.type.caption, color: C.textMuted, marginTop: ui.space.xxs },
 
   // Distraction risk
-  riskHeader:   { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.md },
-  riskScore:    { fontSize: fontSize.xxl, fontWeight: 'bold', color: colors.ink },
-  riskScoreMax: { fontSize: fontSize.sm, color: colors.muted, fontWeight: 'normal' },
-  riskTrack:    { height: 6, backgroundColor: colors.border, borderRadius: 3, overflow: 'hidden' },
-  riskFill:     { height: 6, borderRadius: 3 },
-  factorList:   { marginTop: spacing.lg, gap: spacing.sm },
-  factorRow:    { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  factorDot:    { width: 5, height: 5, borderRadius: 3, backgroundColor: colors.mutedLight },
-  factorText:   { flex: 1, fontSize: fontSize.sm, color: colors.inkSoft, lineHeight: 19 },
+  riskCard:     { paddingVertical: ui.space.xxl, paddingHorizontal: ui.space.l3 },
+  riskHeader:   { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: ui.space.lg },
+  riskScore:    { ...ui.type.stat, color: C.ink },
+  riskScoreMax: { ...ui.type.caption, fontWeight: '500', color: C.textMuted },
+  riskTrack:    { height: 6, borderRadius: 3, backgroundColor: C.track, marginTop: ui.space.lg, overflow: 'hidden' },
+  riskFill:     { height: 6, borderRadius: 3, backgroundColor: C.inkStrong },
+  riskFactors:  { ...ui.type.bodySm, color: C.textMuted, marginTop: ui.space.lg },
 
-  // Schedule
-  scheduleCard: { flexDirection: 'row', alignItems: 'center', gap: spacing.md + 2, marginBottom: spacing.sm + 2 },
-  dayBadge: {
-    width: 46, height: 46, borderRadius: radii.md, backgroundColor: colors.ink,
-    justifyContent: 'center', alignItems: 'center',
+  // Up next
+  upNextCard:    { paddingTop: ui.space.xxl, paddingHorizontal: ui.space.l3, paddingBottom: ui.space.l3, gap: ui.space.md },
+  upNextHead:    { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  addChip: {
+    flexDirection: 'row', alignItems: 'center', gap: ui.space.xs,
+    height: 32, paddingHorizontal: ui.space.xl, borderRadius: ui.radius.pill, backgroundColor: C.ground,
   },
-  dayBadgeToday:     { backgroundColor: colors.yellow },
-  dayBadgeText:      { color: colors.white, fontSize: fontSize.xs, fontWeight: '700', letterSpacing: 0.5 },
-  dayBadgeTextToday: { color: colors.ink },
-  scheduleInfo: { flex: 1 },
-  scheduleDay:  { fontSize: fontSize.md, fontWeight: '700', color: colors.ink, marginBottom: 2 },
-  scheduleTime: { fontSize: fontSize.sm, color: colors.muted },
-  confidenceText: { fontSize: fontSize.xs, fontWeight: '700', color: colors.muted, letterSpacing: 0.8 },
-  confidenceHint: { fontSize: fontSize.xs, color: colors.mutedLight, marginTop: 2, marginBottom: spacing.sm },
+  addChipText:   { ...ui.type.buttonSm, color: C.ink },
+  upNextSpinner: { paddingVertical: ui.space.l3 },
+  upNextNote:    { ...ui.type.bodySm, color: C.textMuted, paddingVertical: ui.space.md },
+  upRow: {
+    flexDirection: 'row', alignItems: 'center', gap: ui.space.xl,
+    paddingVertical: ui.space.lg, paddingHorizontal: ui.space.xl,
+    borderRadius: ui.radius.lg, borderWidth: 1,
+  },
+  upRowDue:   { backgroundColor: C.due.bg, borderColor: C.due.border },
+  upRowPlan:  { backgroundColor: C.surface, borderColor: C.plan.border, borderStyle: 'dashed' },
+  letterTile: { width: 36, height: 36, borderRadius: ui.radius.sm, alignItems: 'center', justifyContent: 'center' },
+  letterText: { ...ui.type.itemTitle, fontWeight: '700', color: C.onDark },
+  upRowText:  { flex: 1, minWidth: 0 },
+  itemTitle:  { ...ui.type.itemTitle, color: C.ink },
+  itemMeta:   { ...ui.type.caption, color: C.textMuted, marginTop: ui.space.xxs },
+  playBtn: {
+    width: 36, height: 36, borderRadius: 18, backgroundColor: C.inkStrong,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  playIcon:   { marginLeft: 2 },   // optically centre the triangle
 
   // Buttons
-  inkBtn: {
-    flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: spacing.sm,
-    backgroundColor: colors.ink, borderRadius: radii.md, paddingVertical: 16, paddingHorizontal: spacing.xxl,
-  },
-  inkBtnText: { color: colors.white, fontSize: fontSize.md, fontWeight: '600' },
-  regenerateBtn: { marginTop: spacing.lg },
   outlineBtn: {
-    borderWidth: 1, borderColor: colors.border, borderRadius: radii.md,
-    paddingVertical: spacing.md, paddingHorizontal: spacing.xxl,
+    height: ui.hit, borderRadius: ui.radius.lg, borderWidth: 1, borderColor: C.ink,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: ui.space.sm,
   },
-  outlineBtnText: { color: colors.ink, fontWeight: '600', fontSize: fontSize.sm },
+  outlineBtnCompact: { alignSelf: 'stretch' },
+  outlineBtnText:    { ...ui.type.buttonSm, color: C.ink },
+  primaryBtn: {
+    height: 52, borderRadius: ui.radius.xl, backgroundColor: C.inkStrong, alignSelf: 'stretch',
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: ui.space.md,
+  },
+  primaryBtnText: { ...ui.type.button, color: C.onDark },
+  regenerateBtn:  { marginTop: 0 },
   btnDisabled:    { opacity: 0.6 },
+  timestamp:      { ...ui.type.caption, color: C.textMuted, textAlign: 'center', marginTop: -ui.space.xs },
 
-  timestamp: { fontSize: fontSize.xs, color: colors.mutedLight, textAlign: 'center', marginTop: spacing.md },
+  // Empty / error / stale
+  centerCard:  { alignItems: 'center' },
+  emptyIcon: {
+    width: 52, height: 52, borderRadius: 26, backgroundColor: C.inkStrong,
+    alignItems: 'center', justifyContent: 'center', marginBottom: ui.space.l3,
+  },
+  emptyTitle:  { ...ui.type.sheetTitle, color: C.ink, marginBottom: ui.space.xs },
+  emptyText:   { ...ui.type.bodySm, color: C.textMuted, textAlign: 'center', marginBottom: ui.space.l5 },
+  errorText:   { ...ui.type.bodySm, color: C.ink, textAlign: 'center', marginVertical: ui.space.l3 },
+  staleBanner: {
+    flexDirection: 'row', alignItems: 'center', gap: ui.space.md,
+    backgroundColor: C.due.bg, borderColor: C.due.border, borderWidth: 1, borderRadius: ui.radius.lg,
+    paddingVertical: ui.space.lg, paddingHorizontal: ui.space.xl,
+  },
+  staleText:   { ...ui.type.caption, flex: 1, color: C.due.text, lineHeight: 17 },
+
+  // Floating assistant button
+  fab: {
+    position: 'absolute', right: ui.space.l5, bottom: ui.space.l7,
+    width: 60, height: 60, borderRadius: 30, backgroundColor: C.inkStrong,
+    alignItems: 'center', justifyContent: 'center',
+    ...ui.shadow.fab,
+  },
+  fabRaised: { bottom: ui.space.l7 + 76 },
+  fabBadge: {
+    position: 'absolute', top: 6, right: 6, width: 14, height: 14, borderRadius: 7,
+    backgroundColor: C.accent, borderWidth: 2, borderColor: C.inkStrong,
+  },
 });

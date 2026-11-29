@@ -1,8 +1,8 @@
 import React from 'react';
-import { StyleProp, ViewStyle, StyleSheet } from 'react-native';
+import { StyleProp, ViewStyle, StyleSheet, View } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { GlassView, isGlassEffectAPIAvailable } from 'expo-glass-effect';
-import { colors, radii } from '../constants/theme';
+import { colors, radii, ui } from '../constants/theme';
 
 type Props = {
   children: React.ReactNode;
@@ -10,9 +10,25 @@ type Props = {
   dark?: boolean;
   style?: StyleProp<ViewStyle>;
   padding?: number;
+  /** Solid surface instead of frosted glass (the "AI Insights + Study" design). */
+  flat?: boolean;
 };
 
-export default function Card({ children, dark = false, style, padding = 16 }: Props) {
+export default function Card({ children, dark = false, style, padding = 16, flat = false }: Props) {
+  if (flat) {
+    return (
+      <View
+        style={[
+          styles.base,
+          { backgroundColor: dark ? ui.color.inkStrong : ui.color.surface, padding, borderRadius: ui.radius.xl },
+          style,
+        ]}
+      >
+        {children}
+      </View>
+    );
+  }
+
   // Hairline frosted rim that reads on both light and dark glass.
   const border: ViewStyle = {
     borderWidth: 1,
