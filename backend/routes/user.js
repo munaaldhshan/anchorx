@@ -12,6 +12,10 @@ import CoachConversation from '../models/CoachConversation.js';
 import StudyTask from '../models/StudyTask.js';
 import StudyPlan from '../models/StudyPlan.js';
 import FocusRiskPrediction from '../models/FocusRiskPrediction.js';
+import Quiz from '../models/Quiz.js';
+import QuizAttempt from '../models/QuizAttempt.js';
+import ReviewItem from '../models/ReviewItem.js';
+import ReviewLog from '../models/ReviewLog.js';
 import { onCategoryDeleted } from '../services/planner/planService.js';
 import RefreshToken from '../models/RefreshToken.js';
 import auth from '../middleware/auth.js';
@@ -128,6 +132,10 @@ router.delete('/me', asyncHandler(async (req, res) => {
     StudyTask.deleteMany({ userId }),
     StudyPlan.deleteMany({ userId }),
     FocusRiskPrediction.deleteMany({ userId }),
+    Quiz.deleteMany({ userId }),
+    QuizAttempt.deleteMany({ userId }),
+    ReviewItem.deleteMany({ userId }),
+    ReviewLog.deleteMany({ userId }),
     RefreshToken.deleteMany({ userId }),
   ]);
   await User.findByIdAndDelete(userId);
