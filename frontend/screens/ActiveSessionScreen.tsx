@@ -329,6 +329,8 @@ export default function ActiveSessionScreen({ nav, visible = true }: { nav: NavP
         startedAt:   now.toISOString(),
         nfcTagUid:   nfcTag,
         ...(breakPlan ? { breakPlan } : {}),
+        // Focus-Risk prediction shown on setup (optional; server ignores bad ids).
+        ...(nav.params.riskPredictionId ? { riskPredictionId: nav.params.riskPredictionId } : {}),
       }),
     })
       .then(data => {

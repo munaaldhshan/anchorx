@@ -10,6 +10,7 @@ import {
 } from '../middleware/validate.js';
 import { invalidateSuggestion } from '../services/aiSuggestionService.js';
 import { assertStartableBlock, linkSessionToBlock, onPlannedSessionEnded } from '../services/planner/planService.js';
+import { linkPredictionToSession } from '../services/focusRisk/service.js';
 import { sendPush } from '../utils/push.js';
 import { resolveTimezone, isValidTimezone, localDayOf, diffDays } from '../utils/datetime.js';
 import {
@@ -120,7 +121,8 @@ router.get('/', asyncHandler(async (req, res) => {
 // ─── POST /api/sessions ───────────────────────────────────────────────────────
 // Create a new session (ACTIVE state) when the user taps "Start".
 // Body: { categoryId, customName, timerMode, plannedDurationSec, timerConfig?,
-//         blockedApps, startedAt, timezone?, dateStr? (legacy), nfcTagUid? }
+//         blockedApps, startedAt, timezone?, dateStr? (legacy), nfcTagUid?,
+//         riskPredictionId? (Focus-Risk prediction shown before Start) }
 // timerConfig.plannedDuration (minutes) is still accepted from older builds.
 router.post('/', asyncHandler(async (req, res) => {
   const { categoryId, customName, timerMode, blockedApps, dateStr, nfcTagUid } = req.body;
@@ -191,6 +193,10 @@ router.post('/', asyncHandler(async (req, res) => {
   });
 
   if (planBlockId) await linkSessionToBlock(req.user._id, planBlockId, session._id, req.log);
+  // Focus-Risk (optional): link the prediction shown before Start. Best-effort
+  // and owner-scoped — a bad or foreign id is ignored, never a 400.
+  if (req.body.riskPredictionId !== undefined)
+    await linkPredictionToSession(req.user._id, req.body.riskPredictionId, session._id);
 
   await FocusLog.create({
     sessionId: session._id,
