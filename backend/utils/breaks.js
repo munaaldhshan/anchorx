@@ -1,9 +1,14 @@
 // Custom Breaks (COUNTDOWN / STOPWATCH sessions).
 //
-// A session's break plan lives in timerConfig.breakPlan; the breaks actually
-// taken live in session.breaks with server-recorded start/end times. Break time
-// never counts as focus time, never lowers the score, and APP_BLOCKED events
-// that land inside a break window are not counted as temptations.
+// A session's break plan is sent as top-level `breakPlan` on create (legacy:
+// timerConfig.breakPlan) and stored in timerConfig.breakPlan; the breaks
+// actually taken live in session.breaks with server-recorded start/end times.
+// Break time never counts as focus time, never lowers the score, and
+// APP_BLOCKED / DISTRACTION events inside a break window are not temptations.
+//
+// On-demand allowance: an open break reserves its full length; a closed one
+// uses only the time it lasted, rounded up to whole minutes (capped at its
+// length), so ending early gives the rest back.
 import { requireInt, requireEnum, requireBool, badRequest } from '../middleware/validate.js';
 
 export const BREAK_MODES   = ['COUNTDOWN', 'STOPWATCH'];
@@ -16,6 +21,11 @@ const STOPWATCH_MAX_MIN    = 480;
 
 const MIN_MS = 60_000;
 
+/** Like requireInt, but the value must already be a JSON number ("10" / true are rejected). */
+export function requireBreakInt(v, opts) {
+  if (typeof v !== 'number') throw badRequest(`${opts?.field ?? 'value'} must be an integer`);
+  return requireInt(v, opts);
+}
 
 /**
  * Validate + normalize a client-supplied break plan. Returns null when absent.
@@ -39,8 +49,8 @@ export function validateBreakPlan(raw, { timerMode, plannedDurationSec }) {
   const planned = plannedRaw.map((p, i) => {
     if (!p || typeof p !== 'object') throw badRequest(`breakPlan.planned[${i}] must be an object`);
     return {
-      startAfter: requireInt(p.startAfter, { min: 1, max: maxStart, field: `breakPlan.planned[${i}].startAfter` }),
-      duration:   requireInt(p.duration,   { min: 1, max: MAX_BREAK_LEN, field: `breakPlan.planned[${i}].duration` }),
+      startAfter: requireBreakInt(p.startAfter, { min: 1, max: maxStart, field: `breakPlan.planned[${i}].startAfter` }),
+      duration:   requireBreakInt(p.duration,  { min: 1, max: MAX_BREAK_LEN, field: `breakPlan.planned[${i}].duration` }),
     };
   });
   for (let i = 1; i < planned.length; i++) {
@@ -54,9 +64,9 @@ export function validateBreakPlan(raw, { timerMode, plannedDurationSec }) {
     const a = raw.allowance;
     if (typeof a !== 'object' || Array.isArray(a)) throw badRequest('breakPlan.allowance must be an object');
     const maxBreaks  = a.maxBreaks  === undefined || a.maxBreaks  === null
-      ? null : requireInt(a.maxBreaks,  { min: 0, max: MAX_ALLOW_N,   field: 'breakPlan.allowance.maxBreaks' });
+      ? null : requireBreakInt(a.maxBreaks,  { min: 0, max: MAX_ALLOW_N,   field: 'breakPlan.allowance.maxBreaks' });
     const maxMinutes = a.maxMinutes === undefined || a.maxMinutes === null
-      ? null : requireInt(a.maxMinutes, { min: 0, max: MAX_ALLOW_MIN, field: 'breakPlan.allowance.maxMinutes' });
+      ? null : requireBreakInt(a.maxMinutes, { min: 0, max: MAX_ALLOW_MIN, field: 'breakPlan.allowance.maxMinutes' });
     if (maxBreaks === null && maxMinutes === null)
       throw badRequest('breakPlan.allowance needs maxBreaks and/or maxMinutes');
     allowance = { maxBreaks, maxMinutes };
@@ -109,10 +119,26 @@ export function isDuringBreak(timestamp, windows) {
   return windows.some(([s, e]) => t >= s && t < e);
 }
 
-/** On-demand allowance used so far, charged at the requested length. */
+/** Total break time in ms so far; an open break runs until min(now, its deadline). */
+export function breakMs(session, now = new Date()) {
+  return breakWindows(session, now).reduce((a, [s, e]) => a + Math.max(0, e - s), 0);
+}
+
+/**
+ * On-demand allowance used so far. Every on-demand break counts 1 toward
+ * maxBreaks. Minutes: an open break reserves its full length; a closed one uses
+ * min(duration, ceil(actual / 1 min)), so ending early refunds the rest. A break
+ * that ran out (closed at its deadline) uses its full length. Planned breaks
+ * never use the allowance.
+ */
 export function allowanceUsage(session) {
   const od = (session.breaks ?? []).filter(b => b.type === 'ON_DEMAND');
-  return { count: od.length, minutes: od.reduce((a, b) => a + b.duration, 0) };
+  const minutes = od.reduce((acc, b) => {
+    if (!b.endedAt) return acc + b.duration;
+    const actualMs = new Date(b.endedAt).getTime() - new Date(b.startedAt).getTime();
+    return acc + Math.min(b.duration, Math.max(0, Math.ceil(actualMs / MIN_MS)));
+  }, 0);
+  return { count: od.length, minutes };
 }
 
 /** Remaining on-demand allowance (null field = unlimited on that axis). */

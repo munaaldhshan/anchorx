@@ -30,7 +30,7 @@
           "UIInterfaceOrientationLandscapeRight"
         ]
       },
-      "buildNumber": "54",
+      "buildNumber": "55",
       "usesAppleSignIn": true,
       "entitlements": {
         "com.apple.developer.family-controls": true

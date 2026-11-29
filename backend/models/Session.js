@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { formatLocalHHMM } from '../utils/datetime.js';
-import { openBreak, allowanceRemaining } from '../utils/breaks.js';
+import { openBreak, allowanceRemaining, breakMs } from '../utils/breaks.js';
 
 // ── Custom Breaks (COUNTDOWN / STOPWATCH) — see utils/breaks.js ──
 const PlannedBreakSchema = new mongoose.Schema({
@@ -169,7 +169,8 @@ SessionSchema.statics.toFrontendRecord = function (doc, tz = 'UTC') {
     breaks:             (doc.breaks ?? []).map(breakRecord),
     activeBreak:        open ? breakRecord(open) : null,
     breakDurationSec:   doc.breakDurationSec ?? 0,
-    breakMinutes:       Math.round((doc.breakDurationSec ?? 0) / 60),
+    // Actual break time so far (an open break counts up to now / its deadline).
+    breakMinutes:       Math.round(breakMs(doc) / 60_000),
     breaksTaken:        doc.breaks?.length ?? 0,
     allowanceRemaining: allowanceRemaining(doc),
 

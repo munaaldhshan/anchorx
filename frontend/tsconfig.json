@@ -24,7 +24,8 @@
     "babel.config.js",
     "metro.config.js",
     "jest.config.js",
-    "ios"
+    "ios",
+    "**/*.test.ts"
   ],
   "extends": "expo/tsconfig.base"
 }

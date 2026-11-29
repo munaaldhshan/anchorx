@@ -22,6 +22,11 @@ import './models/RefreshToken.js';
 import './models/CoachConversation.js';
 import './models/StudyTask.js';
 import './models/StudyPlan.js';
+import './models/FocusRiskPrediction.js';
+import './models/Quiz.js';
+import './models/QuizAttempt.js';
+import './models/ReviewItem.js';
+import './models/ReviewLog.js';
 
 import authRoutes      from './routes/auth.js';
 import userRoutes      from './routes/user.js';
@@ -30,6 +35,9 @@ import analyticsRoutes from './routes/analytics.js';
 import aiRoutes        from './routes/ai.js';
 import landingRoutes   from './routes/landing.js';
 import plannerRoutes   from './routes/planner.js';
+import focusRiskRoutes from './routes/focusRisk.js';
+import quizRoutes      from './routes/quizzes.js';
+import reviewRoutes    from './routes/review.js';
 import errorHandler    from './middleware/errorHandler.js';
 import logger          from './utils/logger.js';
 import { getLLMStatus } from './llm/index.js';
@@ -60,6 +68,9 @@ export function createApp() {
   app.use('/api/ai',        aiRoutes);
   app.use('/api/landing',   landingRoutes);
   app.use('/api/planner',   plannerRoutes);
+  app.use('/api/focus-risk', focusRiskRoutes);
+  app.use('/api/quizzes',   quizRoutes);
+  app.use('/api/review',    reviewRoutes);
 
   // Liveness + readiness: 503 unless the Mongo connection is actually up.
   // `ai` reports the primary LLM provider (fallbacks hide its failures from
