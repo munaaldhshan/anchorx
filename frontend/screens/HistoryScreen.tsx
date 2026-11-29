@@ -3,6 +3,7 @@ import { View, Text, TouchableOpacity, StyleSheet, ScrollView, Platform, Alert }
 import { Ionicons } from '@expo/vector-icons';
 import { NavProps, SessionRecord } from '../App';
 import Card from '../components/Card';
+import GlassBackdrop from '../components/GlassBackdrop';
 import SectionLabel from '../components/SectionLabel';
 import { colors, fontSize, spacing, radii } from '../constants/theme';
 import { useResponsive } from '../utils/responsive';
@@ -95,7 +96,10 @@ function SessionItem({ s, categoryName, onDelete }: { s: SessionRecord; category
       <View style={sc.row}>
         <View style={sc.left}>
           <Text style={sc.title} numberOfLines={1}>{s.title}</Text>
-          <Text style={sc.sub}>{categoryName ? `${categoryName} · ` : ''}{s.duration} min · {s.startTime}–{s.endTime}</Text>
+          <Text style={sc.sub}>
+            {categoryName ? `${categoryName} · ` : ''}{s.duration} min · {s.startTime}–{s.endTime}
+            {s.breaksTaken > 0 ? ` · ${s.breaksTaken} break${s.breaksTaken === 1 ? '' : 's'}` : ''}
+          </Text>
         </View>
         <View style={sc.rightCol}>
           {s.completed && s.focusScore !== null ? (
@@ -153,6 +157,7 @@ export default function HistoryScreen({ nav }: { nav: NavProps }) {
 
   return (
     <View style={main.screen}>
+      <GlassBackdrop />
 
       {/* ── Fixed header ──────────────────────────────────────────────────── */}
       <View style={main.header}>

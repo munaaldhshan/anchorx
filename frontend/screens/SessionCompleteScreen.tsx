@@ -5,6 +5,8 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { NavProps } from '../App';
+import Card from '../components/Card';
+import GlassBackdrop from '../components/GlassBackdrop';
 import { colors, fontSize, spacing, radii } from '../constants/theme';
 import { useResponsive } from '../utils/responsive';
 
@@ -27,13 +29,26 @@ export default function SessionCompleteScreen({ nav }: { nav: NavProps }) {
   const blockedCount = nav.params.blockedCount  ?? '0';
   const distractions = nav.params.distractions  ?? '0';
   const streak       = parseInt(nav.params.streak ?? '1');
+  // Custom Breaks — only sessions that took at least one break show break stats.
+  const breaksTaken  = parseInt(nav.params.breaksTaken  ?? '0') || 0;
+  const breakMins    = parseInt(nav.params.breakMinutes ?? '0') || 0;
+  const hadBreaks    = breaksTaken > 0;
 
-  const stats: { value: string; label: string }[] = [
-    { value: formatDuration(actualMins), label: 'Duration'     },
-    { value: focusScore,                 label: 'Focus Score'  },
-    { value: blockedCount,               label: 'Apps Blocked' },
-    { value: distractions,               label: 'Distractions' },
-  ];
+  const stats: { value: string; label: string }[] = hadBreaks
+    ? [
+        { value: formatDuration(actualMins), label: 'Focus Time'   },
+        { value: formatDuration(breakMins),  label: 'Break Time'   },
+        { value: String(breaksTaken),        label: 'Breaks Taken' },
+        { value: focusScore,                 label: 'Focus Score'  },
+        { value: blockedCount,               label: 'Apps Blocked' },
+        { value: distractions,               label: 'Distractions' },
+      ]
+    : [
+        { value: formatDuration(actualMins), label: 'Duration'     },
+        { value: focusScore,                 label: 'Focus Score'  },
+        { value: blockedCount,               label: 'Apps Blocked' },
+        { value: distractions,               label: 'Distractions' },
+      ];
 
   // ── Entrance animations ──────────────────────────────────────────────────────
   const iconScale     = useRef(new Animated.Value(0)).current;
@@ -54,7 +69,9 @@ export default function SessionCompleteScreen({ nav }: { nav: NavProps }) {
 
   // ─── Render ──────────────────────────────────────────────────────────────────
   return (
-    <ScrollView
+    <View style={styles.root}>
+      <GlassBackdrop />
+      <ScrollView
       style={styles.screen}
       contentContainerStyle={[styles.container, { paddingHorizontal: spacing.xl + sidePadding }]}
       showsVerticalScrollIndicator={false}
@@ -71,26 +88,26 @@ export default function SessionCompleteScreen({ nav }: { nav: NavProps }) {
         <Text style={styles.title}>Session Complete</Text>
         <Text style={styles.subtitle}>Great work! Here's your summary.</Text>
 
-        {/* ── 2×2 Stats Grid ────────────────────────────────────────────────── */}
+        {/* ── Stats grid: 2×2, or 2×3 when breaks were taken ───────────────── */}
         <View style={styles.grid}>
           {stats.map(({ value, label }) => (
-            <View key={label} style={styles.statCard}>
+            <Card key={label} padding={0} style={styles.statCard}>
               <Text style={styles.statValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>
                 {value}
               </Text>
               <Text style={styles.statLabel}>{label.toUpperCase()}</Text>
-            </View>
+            </Card>
           ))}
         </View>
 
         {/* ── Streak box ────────────────────────────────────────────────────── */}
-        <View style={styles.streakBox}>
+        <Card padding={0} style={styles.streakBox}>
           <Text style={styles.streakLabel}>CURRENT STREAK</Text>
           <View style={styles.streakRow}>
             <Text style={styles.streakValue}>{streak} days</Text>
             <Ionicons name="flame" size={24} color={colors.amber} style={styles.flameIcon} />
           </View>
-        </View>
+        </Card>
 
         {/* ── Primary button ────────────────────────────────────────────────── */}
         <TouchableOpacity
@@ -110,13 +127,15 @@ export default function SessionCompleteScreen({ nav }: { nav: NavProps }) {
           <Text style={styles.secondaryBtnText}>Start Another</Text>
         </TouchableOpacity>
       </Animated.View>
-    </ScrollView>
+      </ScrollView>
+    </View>
   );
 }
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
-  screen:    { flex: 1, backgroundColor: colors.bg },
+  root:      { flex: 1, backgroundColor: colors.bg },
+  screen:    { flex: 1, backgroundColor: 'transparent' },
   container: {
     alignItems: 'center',
     paddingHorizontal: spacing.xl,
@@ -154,9 +173,9 @@ const styles = StyleSheet.create({
     gap: spacing.sm + 2, alignSelf: 'stretch', marginBottom: spacing.md + 2,
   },
   statCard: {
-    // Each card takes exactly half the row minus the gap
+    // Each card takes exactly half the row minus the gap.
+    // Surface is now the frosted glass <Card>; fill removed.
     flexBasis: '47%', flexGrow: 1,
-    backgroundColor: colors.border,
     borderRadius: radii.lg,
     paddingVertical: spacing.xl,
     paddingHorizontal: spacing.md,
@@ -173,12 +192,12 @@ const styles = StyleSheet.create({
 
   // Streak container
   streakBox: {
+    // Surface is now the frosted glass <Card>; keeps its own Pale Slate rim.
     alignSelf: 'stretch',
     borderWidth: 1.5, borderColor: colors.border,
     borderRadius: radii.lg,
     paddingVertical: spacing.lg, paddingHorizontal: spacing.xl,
     marginBottom: spacing.xxl,
-    backgroundColor: colors.white,
   },
   streakLabel: {
     fontSize: fontSize.xs, fontWeight: '600',
