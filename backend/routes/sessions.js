@@ -18,7 +18,7 @@ import {
 } from '../constants/focusEvents.js';
 import {
   BREAK_TYPES, MAX_BREAK_LEN, validateBreakPlan, openBreak, breakDeadline, clampBreakEnd,
-  allowanceRemaining, totalBreakSec, hasCustomBreaks,
+  allowanceRemaining, totalBreakSec, hasCustomBreaks, requireBreakInt,
 } from '../utils/breaks.js';
 
 const router = express.Router();
@@ -109,10 +109,17 @@ router.get('/', asyncHandler(async (req, res) => {
   if (req.query.status)  filter.status  = req.query.status;
   if (req.query.dateStr) filter.dateStr = req.query.dateStr;
 
-  const sessions = await Session
+  let sessions = await Session
     .find(filter)
     .sort({ dateStr: -1, startedAt: -1 })
     .limit(Number(req.query.limit) || 100);
+
+  // Custom Breaks: a break whose time ran out without being closed (app was
+  // killed) is closed at its deadline on read. Untouched for every other doc.
+  const now = new Date();
+  sessions = await Promise.all(sessions.map(s => (
+    s.status === 'ACTIVE' && openBreak(s) ? closeElapsedBreak(s, req.user._id, now) : s
+  )));
 
   const tz = resolveTimezone(req.user);
   res.json(sessions.map(s => Session.toFrontendRecord(s, tz)));
@@ -163,7 +170,10 @@ router.post('/', asyncHandler(async (req, res) => {
   const apps = validateBlockedApps(blockedApps);
 
   // Custom Breaks (optional). Rejected for POMODORO, which has its own cycle.
-  const breakPlan = validateBreakPlan(timerConfig.breakPlan, { timerMode: finalMode, plannedDurationSec });
+  // The app sends it at the top level; timerConfig.breakPlan is still accepted
+  // (top level wins when both are present).
+  const rawBreakPlan = req.body.breakPlan !== undefined ? req.body.breakPlan : timerConfig.breakPlan;
+  const breakPlan = validateBreakPlan(rawBreakPlan, { timerMode: finalMode, plannedDurationSec });
 
   const userTz   = resolveTimezone(req.user);
   const sessionTz = req.body.timezone ?? userTz;
@@ -236,6 +246,7 @@ router.patch('/:id/end', asyncHandler(async (req, res) => {
   // length), then take break time out of the wall-clock bound so it can never
   // be reported as focus time.
   const customBreaks = hasCustomBreaks(session);
+  const openAtRead = openBreak(session);
   const breaks = (session.breaks ?? []).map(b => b.toObject());
   const autoClosed = [];
   for (const b of breaks) {
@@ -261,9 +272,15 @@ router.patch('/:id/end', asyncHandler(async (req, res) => {
   // racing end requests wins. The loser gets null and does no side effects, so
   // logs and stats can't be double-counted.
   // For Custom Breaks the break array must be unchanged since we read it, so a
-  // break started concurrently can't be left open on an ended session.
+  // break started concurrently can't be left open on an ended session, and a
+  // break we're closing here can't also be closed by a concurrent /breaks/end.
   const endFilter = { _id: session._id, userId: req.user._id, status: 'ACTIVE' };
-  if (customBreaks) endFilter.breaks = { $size: breaks.length };
+  if (customBreaks) {
+    endFilter.$and = [{ breaks: { $size: breaks.length } }];
+    if (openAtRead) {
+      endFilter.$and.push({ breaks: { $elemMatch: { startedAt: openAtRead.startedAt, endedAt: null } } });
+    }
+  }
   const updated = await Session.findOneAndUpdate(
     endFilter,
     {
@@ -456,7 +473,7 @@ router.post('/:id/breaks/start', asyncHandler(async (req, res) => {
   let brk;
   if (type === 'PLANNED') {
     if (!plan.planned?.length) throw badRequest('This session has no planned breaks');
-    const idx = requireInt(req.body.plannedIndex, { min: 0, max: plan.planned.length - 1, field: 'plannedIndex' });
+    const idx = requireBreakInt(req.body.plannedIndex, { min: 0, max: plan.planned.length - 1, field: 'plannedIndex' });
     if (session.breaks.some(b => b.type === 'PLANNED' && b.plannedIndex === idx))
       return breakFail(res, 409, 'PLANNED_BREAK_TAKEN', 'This planned break was already taken');
     // Focus time can't exceed wall-clock time, so a break isn't due before
@@ -466,7 +483,7 @@ router.post('/:id/breaks/start', asyncHandler(async (req, res) => {
       return breakFail(res, 409, 'PLANNED_BREAK_NOT_DUE', 'This planned break is not due yet');
     brk = { type, plannedIndex: idx, duration: plan.planned[idx].duration, startedAt: now };
   } else {
-    const duration = requireInt(req.body.duration, { min: 1, max: MAX_BREAK_LEN, field: 'duration' });
+    const duration = requireBreakInt(req.body.duration, { min: 1, max: MAX_BREAK_LEN, field: 'duration' });
     const left = allowanceRemaining(session);
     if ((left.breaks !== null && left.breaks < 1) || (left.minutes !== null && left.minutes < duration))
       return breakFail(res, 403, 'ALLOWANCE_EXCEEDED', 'Break allowance exceeded for this session');
