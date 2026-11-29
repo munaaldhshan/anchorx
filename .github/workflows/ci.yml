@@ -46,3 +46,18 @@ jobs:
           key: mongodb-binaries-${{ runner.os }}-${{ hashFiles('backend/package-lock.json') }}
       - run: npm ci
       - run: npm test
+
+  frontend-test:
+    name: Frontend unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      # Pure view-logic tests run on Node's built-in runner with native
+      # TypeScript type stripping (Node 22.18+) — no npm install needed.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm test

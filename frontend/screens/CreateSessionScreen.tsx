@@ -15,6 +15,11 @@ import { hSelection, hLight, hMedium } from '../utils/haptics';
 import { isPadDevice, useResponsive } from '../utils/responsive';
 import { SessionCategory } from '../store/user';
 import type { BreakPlan } from '../store/sessions';
+import FocusRiskNotice from '../components/FocusRiskNotice';
+import { fetchFocusRisk } from '../api/focusRisk';
+import {
+  riskNoticeView, riskRequestKey, type RiskAction, type RiskFetchState, type SessionSetup,
+} from '../utils/focusRisk';
 import {
   isSupported as screenTimeSupported,
   isNativeReady as screenTimeNativeReady,
@@ -32,6 +37,9 @@ import {
 const DURATIONS = [15, 25, 30, 45, 60, 90];
 const HOURS   = Array.from({ length: 9 },  (_, i) => i);   // 0–8 hours
 const MINUTES = Array.from({ length: 60 }, (_, i) => i);   // 0–59 min
+
+// Focus-Risk: wait for the user to stop adjusting before asking the server.
+const RISK_DEBOUNCE_MS = 600;
 
 // Remember the last duration dialed on the wheels (like the iOS Clock timer).
 const LAST_DURATION_KEY = '@anchor:lastDuration';
@@ -150,6 +158,10 @@ export default function CreateSessionScreen({ nav }: { nav: NavProps }) {
   const [odMaxBreaks,   setOdMaxBreaks]   = useState(0);
   const [odMaxMinutes,  setOdMaxMinutes]  = useState(0);
   const [unlockApps,    setUnlockApps]    = useState(false);
+
+  // Focus-Risk warning (optional; never blocks Start)
+  const [riskFetch,     setRiskFetch]     = useState<RiskFetchState>({ status: 'idle' });
+  const [riskDismissed, setRiskDismissed] = useState(false);
 
   // Load categories on mount
   useEffect(() => {
@@ -377,6 +389,53 @@ export default function CreateSessionScreen({ nav }: { nav: NavProps }) {
       : null;
   const breakIssue = !pomodoro ? plannedBreaksIssue(plannedBreaks, duration) : null;
 
+  // ── Focus-Risk ──
+  // One prediction per distinct setup (category · length · mode), debounced.
+  // Loading, errors and "not enough data" render nothing: the warning is an
+  // optional hint and must never get between the user and Start.
+  const riskSetup: SessionSetup | null =
+    selectedCategory && screenState === 'session-create'
+      ? {
+          categoryId:     selectedCategory.id,
+          plannedMinutes: pomodoro ? pomoDuration : duration,
+          pomodoro,
+          timezone:       Intl.DateTimeFormat().resolvedOptions().timeZone,
+        }
+      : null;
+  const riskKey = riskRequestKey(riskSetup);
+  const riskSetupRef = useRef(riskSetup);
+  riskSetupRef.current = riskSetup;
+
+  useEffect(() => {
+    if (!riskKey || !nav.token || nav.hasLiveSession) { setRiskFetch({ status: 'idle' }); return; }
+    let alive = true;
+    const timer = setTimeout(() => {
+      const setup = riskSetupRef.current;
+      if (!setup) return;
+      setRiskFetch({ status: 'loading', key: riskKey });
+      fetchFocusRisk(setup, nav.token)
+        .then(prediction => { if (alive) setRiskFetch({ status: 'ready', key: riskKey, prediction }); })
+        .catch(err => {
+          console.warn('[focus-risk] prediction unavailable', err?.message ?? err);
+          if (alive) setRiskFetch({ status: 'error', key: riskKey });
+        });
+    }, RISK_DEBOUNCE_MS);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [riskKey, nav.token, nav.hasLiveSession]);
+
+  const riskView = riskNoticeView(riskFetch, riskKey, riskDismissed, riskSetup);
+  // Linked to the started session server-side so live predictions can be
+  // checked against real outcomes. Only sent while it matches this setup.
+  const riskPredictionId =
+    riskFetch.status === 'ready' && riskFetch.key === riskKey ? riskFetch.prediction.id : null;
+
+  const applyRiskAction = (action: RiskAction) => {
+    hLight();
+    if (action.kind === 'use_minutes') setDuration(action.minutes);
+    else setPomodoro(true);
+    setRiskDismissed(true);
+  };
+
   const startParams = selectedCategory ? {
     categoryId:    selectedCategory.id,
     customName:    sessionName || 'Untitled',
@@ -387,6 +446,7 @@ export default function CreateSessionScreen({ nav }: { nav: NavProps }) {
     pomodoroBreak: String(pomoPreset.brk),
     blockedApps:   '',
     ...(breakPlan ? { breakPlan: JSON.stringify(breakPlan) } : {}),
+    ...(riskPredictionId ? { riskPredictionId } : {}),
   } : null;
 
   // Blocks Start while a planned break no longer fits (e.g. the session was shortened).
@@ -804,6 +864,15 @@ export default function CreateSessionScreen({ nav }: { nav: NavProps }) {
               <Ionicons name="chevron-forward" size={18} color={colors.muted} />
             </TouchableOpacity>
           </>
+        )}
+
+        {/* Focus-Risk warning — dismissible; Start below always stays available. */}
+        {riskView.visible && (
+          <FocusRiskNotice
+            view={riskView}
+            onDismiss={() => { hLight(); setRiskDismissed(true); }}
+            onAction={applyRiskAction}
+          />
         )}
 
         {/* Actions — with a registered tag, NFC is required to start (and end);

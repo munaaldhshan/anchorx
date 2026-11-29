@@ -3,6 +3,8 @@
 The backend is covered by an automated Vitest suite (`backend/test/`, run with `npm --prefix backend test`).
 The React Native app uses a **custom dev client** with native modules (`anchor-screen-time`, NFC, Screen
 Time / Family Controls), so it is verified **manually** against a development build — **never Expo Go**.
+Pure view logic in `frontend/utils/*.test.ts` also has automated tests: `npm --prefix frontend test`
+(Node 22.18+, no install needed).
 
 ## Setup
 
@@ -148,6 +150,22 @@ On **Create Session**, Pomodoro must be **off** for the *Breaks* section to appe
 - Row shows no breaks either → no break was recorded (check the mock is on, and that a break actually
   started before you ended the session).
 
+## 10. Focus-Risk warning (`CreateSessionScreen`)
+
+Automated: `npm --prefix frontend test` covers which state renders what (`utils/focusRisk.test.ts`).
+Manually, check the real screen:
+
+- [ ] **New account** (< 15 ended sessions): no warning appears, Start works immediately.
+- [ ] **Loading:** changing the duration quickly shows no flicker or spinner; the warning (if any)
+      appears ~1 s after you stop.
+- [ ] **Backend down / airplane mode:** no warning and no error alert; Start still works.
+- [ ] **Elevated risk** (an account where long sessions were often abandoned): a dark card appears above
+      Start with the suggestion (e.g. "Try 25 minutes?"), the measured figure, and any confidence note.
+- [ ] **Use N min** sets the duration to that value and hides the card. **Use Pomodoro** turns Pomodoro on.
+- [ ] **Keep my plan** / ✕ hides the card for the rest of this visit to the screen.
+- [ ] Start is never disabled or delayed by the warning, with or without NFC.
+- [ ] After starting, `GET` the prediction in Mongo (`focusriskpredictions`): its `sessionId` is the new session.
+
 ---
 
 ## Results
@@ -163,5 +181,6 @@ On **Create Session**, Pomodoro must be **off** for the *Breaks* section to appe
 | 7. Settings & NFC       |          |        |       |              |       |
 | 8. Cross-cutting        |          |        |       |              |       |
 | 9. Custom Breaks        |          |        |       |              |       |
+| 10. Focus-Risk warning  |          |        |       |              |       |
 
 _Tester: _______  Device / OS: _______  Build: _______  Date: ________

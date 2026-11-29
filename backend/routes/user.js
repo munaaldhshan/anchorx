@@ -11,6 +11,7 @@ import AIUsage from '../models/AIUsage.js';
 import CoachConversation from '../models/CoachConversation.js';
 import StudyTask from '../models/StudyTask.js';
 import StudyPlan from '../models/StudyPlan.js';
+import FocusRiskPrediction from '../models/FocusRiskPrediction.js';
 import { onCategoryDeleted } from '../services/planner/planService.js';
 import RefreshToken from '../models/RefreshToken.js';
 import auth from '../middleware/auth.js';
@@ -126,6 +127,7 @@ router.delete('/me', asyncHandler(async (req, res) => {
     CoachConversation.deleteMany({ userId }),
     StudyTask.deleteMany({ userId }),
     StudyPlan.deleteMany({ userId }),
+    FocusRiskPrediction.deleteMany({ userId }),
     RefreshToken.deleteMany({ userId }),
   ]);
   await User.findByIdAndDelete(userId);
