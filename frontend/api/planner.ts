@@ -56,6 +56,11 @@ export function moveBlock(blockId: string, dateStr: string, startMinute: number,
   });
 }
 
+/** POST /planner/preview → a new DRAFT plan from the open tasks (replaces any earlier draft). */
+export function previewPlan(token: string | null = null): Promise<{ plan: StudyPlan }> {
+  return apiFetch(`/planner/preview`, token, { method: 'POST', body: JSON.stringify({}) });
+}
+
 /** A new DRAFT that keeps done and moved blocks. */
 export function replan(token: string | null = null): Promise<{ plan: StudyPlan }> {
   return apiFetch(`/planner/replan`, token, { method: 'POST', body: JSON.stringify({}) });
@@ -116,6 +121,40 @@ export function listTasks(
   token: string | null = null, status: 'OPEN' | 'DONE' | 'CANCELLED' | 'ALL' = 'OPEN',
 ): Promise<{ tasks: StudyTask[] }> {
   return apiFetch(`/planner/tasks?status=${status}`, token);
+}
+
+/** PATCH /planner/tasks/:id with only the changed fields. */
+export function updateTask(id: string, patch: Partial<NewTask>, token: string | null = null): Promise<{ task: StudyTask }> {
+  const { source: _ignored, ...fields } = patch;   // source can't be changed
+  return apiFetch(`/planner/tasks/${id}`, token, { method: 'PATCH', body: JSON.stringify(fields) });
+}
+
+/** Study hours. Times are minutes from midnight; weekday 0 = Sunday. */
+export type PlannerSettings = {
+  windows: { weekday: number; start: number; end: number }[];
+  maxDailyMinutes: number;   // 30–960
+  sessionLength: number;     // 15–180
+  breakBetween: number;      // 0–60
+  noStudyAfter: number;      // 60–1440
+};
+
+export function getPlannerSettings(token: string | null = null): Promise<PlannerSettings> {
+  return apiFetch(`/planner/settings`, token);
+}
+
+/** PUT /planner/settings with only the changed fields → the saved settings. */
+export function savePlannerSettings(patch: Partial<PlannerSettings>, token: string | null = null): Promise<PlannerSettings> {
+  return apiFetch(`/planner/settings`, token, { method: 'PUT', body: JSON.stringify(patch) });
+}
+
+/** GET /planner/draft → the pending draft, if any. */
+export function getDraft(token: string | null = null): Promise<{ plan: StudyPlan | null }> {
+  return apiFetch(`/planner/draft`, token);
+}
+
+/** POST /planner/plans/:id/approve → the now-ACTIVE plan. */
+export function approvePlan(id: string, token: string | null = null): Promise<{ plan: StudyPlan }> {
+  return apiFetch(`/planner/plans/${id}/approve`, token, { method: 'POST', body: JSON.stringify({}) });
 }
 
 export function deleteTask(id: string, token: string | null = null): Promise<{ deleted: true }> {
