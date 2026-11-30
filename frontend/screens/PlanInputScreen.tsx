@@ -18,8 +18,9 @@ const EXAMPLES = ['"exam Thursday"', '"chapter 4 is hard"', '"about 3 hours"'];
 
 /** Params for PlanReview: the draft tasks, the AI's questions, and why it fell back. */
 export function reviewParams(result: ParseResult | null): Record<string, string> {
+  // reviewMode is always reset: P4's "Edit tasks" sets it, and params carry over.
   if (!result) {
-    return { draftTasks: '[]', draftQuestions: '[]', draftNotice: '', draftSource: 'MANUAL' };
+    return { draftTasks: '[]', draftQuestions: '[]', draftNotice: '', draftSource: 'MANUAL', reviewMode: '' };
   }
   const notice = result.tasks.length > 0
     ? ''
@@ -31,6 +32,7 @@ export function reviewParams(result: ParseResult | null): Record<string, string>
     draftQuestions: JSON.stringify(result.questions ?? []),
     draftNotice:    notice,
     draftSource:    result.tasks.length > 0 ? 'AI' : 'MANUAL',
+    reviewMode:     '',
   };
 }
 

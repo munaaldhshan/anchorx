@@ -14,7 +14,7 @@ import BottomSheet from '../components/BottomSheet';
 import { ui, courseColor } from '../constants/theme';
 import { useResponsive } from '../utils/responsive';
 import { toDateStr } from '../store/sessions';
-import { getActivePlan, skipBlock, moveBlock, type PlanBlock, type StudyPlan } from '../api/planner';
+import { getActivePlan, skipBlock, moveBlock, replan, type PlanBlock, type StudyPlan } from '../api/planner';
 import { addDays, shortDay } from '../utils/dates';
 import { hLight, hSelection, hSuccess } from '../utils/haptics';
 
@@ -46,6 +46,17 @@ export default function PlannerScreen({ nav }: { nav: NavProps }) {
   const [moveDay,    setMoveDay]    = useState<string | null>(null);
   const [moveTime,   setMoveTime]   = useState<string | null>(null);
   const [busy,       setBusy]       = useState(false);
+  const [replanning, setReplanning] = useState(false);
+  // "Plan saved" after approving in P4: only for a fresh timestamp, since params carry over.
+  const [showToast,  setShowToast]  = useState(() => {
+    const t = Number(nav.params.planSaved);
+    return Number.isFinite(t) && Date.now() - t < 15_000;
+  });
+  useEffect(() => {
+    if (!showToast) return;
+    const id = setTimeout(() => setShowToast(false), 4000);
+    return () => clearTimeout(id);
+  }, [showToast]);
 
   const today = toDateStr(new Date());
 
@@ -101,6 +112,22 @@ export default function PlannerScreen({ nav }: { nav: NavProps }) {
       minutes:     String(b.durationMinutes),
       planBlockId: b.id,
     });
+  };
+
+  // Banner → a re-plan draft (done and moved blocks stay) → preview (P4).
+  const seeUpdatedPlan = async () => {
+    if (replanning) return;
+    hLight();
+    setReplanning(true);
+    try {
+      await replan(nav.token);
+      nav.navigate('PlanPreview');
+    } catch (e: any) {
+      if (e?.status === 401) { nav.signOut(); return; }
+      Alert.alert("Couldn't update your plan", e?.status === 429 ? 'Slow down — try again in a minute.' : (e?.message || 'Please try again.'));
+    } finally {
+      setReplanning(false);
+    }
   };
 
   const openMenu = (b: PlanBlock) => { hLight(); setMoveDay(null); setMoveTime(null); setMenuFor(b); };
@@ -190,8 +217,7 @@ export default function PlannerScreen({ nav }: { nav: NavProps }) {
           <Ionicons name="chevron-back" size={22} color={ui.color.ink} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Study Planner</Text>
-        {/* Study hours (P5): wired up once it's built. */}
-        <TouchableOpacity style={styles.headerBtn} accessibilityLabel="Study hours">
+        <TouchableOpacity style={styles.headerBtn} onPress={() => { hLight(); nav.navigate('StudyHours'); }} accessibilityLabel="Study hours">
           <Ionicons name="time-outline" size={22} color={ui.color.ink} />
         </TouchableOpacity>
       </View>
@@ -223,6 +249,12 @@ export default function PlannerScreen({ nav }: { nav: NavProps }) {
 
         {plan && (
           <>
+            {showToast && (
+              <View style={styles.toast}>
+                <Text style={styles.toastText}>Plan saved. Your new sessions are below.</Text>
+              </View>
+            )}
+
             {plan.replanSuggested && !bannerOff && (
               <View style={styles.banner}>
                 <Text style={styles.bannerTitle}>
@@ -232,9 +264,10 @@ export default function PlannerScreen({ nav }: { nav: NavProps }) {
                 </Text>
                 <Text style={styles.bannerText}>Want an updated plan? Done and moved sessions stay where they are.</Text>
                 <View style={styles.bannerActions}>
-                  {/* See updated plan → POST /planner/replan → preview (P4): wired up once it's built. */}
-                  <TouchableOpacity style={styles.bannerPrimary}>
-                    <Text style={styles.bannerPrimaryText}>See updated plan</Text>
+                  <TouchableOpacity style={styles.bannerPrimary} onPress={seeUpdatedPlan} disabled={replanning}>
+                    {replanning
+                      ? <ActivityIndicator size="small" color={ui.color.onDark} />
+                      : <Text style={styles.bannerPrimaryText}>See updated plan</Text>}
                   </TouchableOpacity>
                   <TouchableOpacity style={styles.bannerSecondary} onPress={() => { hSelection(); setBannerOff(true); }}>
                     <Text style={styles.bannerSecondaryText}>Not now</Text>
@@ -348,6 +381,9 @@ const styles = StyleSheet.create({
 
   body:    { paddingBottom: 120, gap: ui.space.lg },
   spinner: { paddingVertical: ui.space.l6 },
+
+  toast:     { paddingVertical: ui.space.xl, paddingHorizontal: ui.space.xxl, borderRadius: ui.radius.lg, backgroundColor: C.success.bg },
+  toastText: { fontSize: 13, fontWeight: '600', color: C.success.text },
 
   banner:          { padding: ui.space.xxl, borderRadius: ui.radius.xl, backgroundColor: C.due.bg, gap: ui.space.lg },
   bannerTitle:     { ...ui.type.itemTitle, color: C.due.text },
