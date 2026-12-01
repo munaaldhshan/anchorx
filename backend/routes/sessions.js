@@ -6,10 +6,11 @@ import User from '../models/User.js';
 import auth from '../middleware/auth.js';
 import asyncHandler from '../middleware/asyncHandler.js';
 import {
-  requireObjectId, requireInt, requireEnum, requireString, requireDateStr, badRequest,
+  requireObjectId, requireInt, requireEnum, requireString, requireDateStr, requireBool, badRequest,
 } from '../middleware/validate.js';
 import { invalidateSuggestion } from '../services/aiSuggestionService.js';
 import { assertStartableBlock, linkSessionToBlock, onPlannedSessionEnded } from '../services/planner/planService.js';
+import { resolveRoutineLink } from '../services/routines/routineService.js';
 import { linkPredictionToSession } from '../services/focusRisk/service.js';
 import { sendPush } from '../utils/push.js';
 import { resolveTimezone, isValidTimezone, localDayOf, diffDays } from '../utils/datetime.js';
@@ -129,7 +130,8 @@ router.get('/', asyncHandler(async (req, res) => {
 // Create a new session (ACTIVE state) when the user taps "Start".
 // Body: { categoryId, customName, timerMode, plannedDurationSec, timerConfig?,
 //         blockedApps, startedAt, timezone?, dateStr? (legacy), nfcTagUid?,
-//         riskPredictionId? (Focus-Risk prediction shown before Start) }
+//         riskPredictionId? (Focus-Risk prediction shown before Start),
+//         planBlockId?, routineId? (Routines), blockApps? (default true) }
 // timerConfig.plannedDuration (minutes) is still accepted from older builds.
 router.post('/', asyncHandler(async (req, res) => {
   const { categoryId, customName, timerMode, blockedApps, dateStr, nfcTagUid } = req.body;
@@ -175,9 +177,23 @@ router.post('/', asyncHandler(async (req, res) => {
   const rawBreakPlan = req.body.breakPlan !== undefined ? req.body.breakPlan : timerConfig.breakPlan;
   const breakPlan = validateBreakPlan(rawBreakPlan, { timerMode: finalMode, plannedDurationSec });
 
+  // Older builds don't send it; they always apply the shield.
+  const blockApps = req.body.blockApps === undefined || req.body.blockApps === null
+    ? true
+    : requireBool(req.body.blockApps, { field: 'blockApps' });
+
   const userTz   = resolveTimezone(req.user);
   const sessionTz = req.body.timezone ?? userTz;
   const startedAt = parseInstant(req.body.startedAt, 'startedAt') ?? new Date();
+  const sessionDay = resolveSessionDay({
+    startedAt, clientTz: req.body.timezone, clientDateStr: dateStr, userTz,
+  });
+
+  // Routines (optional): soft link, never a 400 (see resolveRoutineLink). A
+  // plan block wins if both are sent.
+  const routineId = planBlockId
+    ? null
+    : await resolveRoutineLink(req.user, req.body.routineId, sessionDay, req.log);
 
   const session = await Session.create({
     userId:      req.user._id,
@@ -193,13 +209,13 @@ router.post('/', asyncHandler(async (req, res) => {
     },
     plannedDurationSec,
     blockedApps: apps,
-    dateStr:     resolveSessionDay({
-      startedAt, clientTz: req.body.timezone, clientDateStr: dateStr, userTz,
-    }),
+    dateStr:     sessionDay,
     timezone:    sessionTz,
     startedAt,
     nfcTagUid:   nfcTagUid || null,
     planBlockId,
+    routineId,
+    blockApps,
   });
 
   if (planBlockId) await linkSessionToBlock(req.user._id, planBlockId, session._id, req.log);

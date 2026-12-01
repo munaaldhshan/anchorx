@@ -35,6 +35,19 @@ describe('PATCH /api/user/settings', () => {
     });
   });
 
+  it('syncs the routine-reminders preference (default on)', async () => {
+    const token = await makeUser();
+    const me = await request(app).get('/api/user/me').set(auth(token));
+    expect(me.body.settings.notify.routineReminders).toBe(true);
+    const res = await request(app).patch('/api/user/settings').set(auth(token))
+      .send({ notify: { routineReminders: false } });
+    expect(res.status).toBe(200);
+    expect(res.body.settings.notify.routineReminders).toBe(false);
+    const bad = await request(app).patch('/api/user/settings').set(auth(token))
+      .send({ notify: { routineReminders: 'no' } });
+    expect(bad.status).toBe(400);
+  });
+
   it('rejects an out-of-bounds numeric setting (400)', async () => {
     const token = await makeUser();
     const res = await request(app).patch('/api/user/settings').set(auth(token))

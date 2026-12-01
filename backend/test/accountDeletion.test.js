@@ -9,6 +9,9 @@ import UserTag from '../models/UserTag.js';
 import NFCTag from '../models/NFCTag.js';
 import AIInsight from '../models/AIInsight.js';
 import RefreshToken from '../models/RefreshToken.js';
+import Routine from '../models/Routine.js';
+import RoutineSkip from '../models/RoutineSkip.js';
+import { shiftDateStr } from '../utils/datetime.js';
 
 const app = createApp();
 
@@ -25,6 +28,9 @@ const today = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
+
+// New users are on UTC; the routine API works in that zone.
+const tomorrow = () => shiftDateStr(new Date().toISOString().slice(0, 10), 1);
 
 /** Create one of each owned document type for the user behind `token`. */
 async function seedOwnedData(token) {
@@ -43,6 +49,15 @@ async function seedOwnedData(token) {
   const tag = await request(app).post('/api/user/nfc-tags').set(auth(token))
     .send({ uid: 'AA:BB:CC:DD', label: 'Desk' });
   expect(tag.status).toBe(201);
+
+  // Routine + a skip via the API.
+  const routine = await request(app).post('/api/routines').set(auth(token)).send({
+    name: 'Gym', categoryId: cats.body[0].id, durationMinutes: 45,
+    schedule: { timeMinute: 1439, repeat: { kind: 'DAILY' }, startDate: tomorrow() },
+  });
+  expect(routine.status).toBe(201);
+  const skip = await request(app).post(`/api/routines/${routine.body.routine.id}/occurrences/${tomorrow()}/skip`).set(auth(token));
+  expect(skip.status).toBe(200);
 
   return session.body.id;
 }
@@ -71,6 +86,8 @@ describe('DELETE /api/user/me', () => {
     expect(await UserTag.countDocuments({ userId })).toBe(0);
     expect(await AIInsight.countDocuments({ userId })).toBe(0);
     expect(await RefreshToken.countDocuments({ userId })).toBe(0);
+    expect(await Routine.countDocuments({ userId })).toBe(0);
+    expect(await RoutineSkip.countDocuments({ userId })).toBe(0);
 
     // The physical tag record is shared across users and must survive.
     expect(await NFCTag.countDocuments({ uid: 'AA:BB:CC:DD' })).toBe(1);
@@ -103,5 +120,6 @@ describe('DELETE /api/user/me', () => {
     expect(await User.findById(bUserId)).not.toBeNull();
     expect(await Session.countDocuments({ userId: bUserId })).toBe(1);
     expect(await UserTag.countDocuments({ userId: bUserId })).toBe(1);
+    expect(await Routine.countDocuments({ userId: bUserId })).toBe(1);
   });
 });
