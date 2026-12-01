@@ -10,7 +10,7 @@
 //
 // Agents:  focus   — the AI Focus Coach (the user's own focus data)
 //          planner — the Study Planner (deadlines, study plan)
-//          study   — course materials assistant (not built yet)
+//          study   — course notes assistant (RAG, answers from uploaded notes)
 import { z } from 'zod';
 import { generate, defineTask } from '../../llm/index.js';
 
@@ -18,8 +18,9 @@ export const AGENTS = Object.freeze(['focus', 'planner', 'study']);
 
 const RULES = {
   focus: /\b(focus|distract\w*|score|streak|concentrat\w*|productiv\w*|insights?|habits?|best (?:hour|time)|sessions?)\b/i,
-  planner: /\b(plan\w*|schedul\w*|exams?|quiz(?:zes)?|assignments?|deadlines?|due|midterms?|finals?|homework|revis\w*|timetable|next (?:study )?session|missed)\b/i,
-  study: /\b(explain|summar\w*|lectures?|materials?|pdf|notes|flashcards?|teach me|definition|define|formula\w*|what is|what are)\b/i,
+  // "quiz" is a deadline ("quiz on Thursday"), but "quiz me" is practice on notes (study).
+  planner: /\b(plan\w*|schedul\w*|exams?|quiz(?:zes)?(?! me\b)|assignments?|deadlines?|due|midterms?|finals?|homework|revis\w*|timetable|next (?:study )?session|missed)\b/i,
+  study: /\b(quiz me|test me|explain|summar\w*|lectures?|materials?|pdf|notes|flashcards?|teach me|definition|define|formula\w*|what is|what are)\b/i,
 };
 
 /** Areas whose keywords appear in the message. Exported for tests/eval. */

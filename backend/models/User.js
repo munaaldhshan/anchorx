@@ -62,6 +62,9 @@ const SettingsSchema = new mongoose.Schema({
   timezone: { type: String, default: 'UTC' },
 
   planner: { type: PlannerSettingsSchema, default: () => ({}) },
+
+  // Learning memory consent (models/UserMemory.js). Off until the user turns it on.
+  aiMemory: { type: Boolean, default: false },
 }, { _id: false });
 
 const UserSchema = new mongoose.Schema({

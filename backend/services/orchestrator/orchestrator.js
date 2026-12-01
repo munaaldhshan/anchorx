@@ -21,9 +21,11 @@ import logger from '../../utils/logger.js';
 
 export const AGENT_TIMEOUT_MS = 60_000;
 export const MAX_MESSAGE_LEN = 1000;
-export const ACTION_TYPES = Object.freeze(['REVIEW_TASKS', 'OPEN_PLAN', 'REPLAN', 'START_PLAN']);
+export const ACTION_TYPES = Object.freeze(['REVIEW_TASKS', 'OPEN_PLAN', 'REPLAN', 'START_PLAN', 'OPEN_STUDY', 'OPEN_COURSE', 'START_QUIZ']);
+// Extra fields each action may carry (everything else is dropped).
+const ACTION_FIELDS = { REVIEW_TASKS: ['tasks'], OPEN_COURSE: ['courseId'], START_QUIZ: ['courseId', 'topic'] };
 
-const OFF_TOPIC_NOTICE = 'I can help with your focus sessions, your study plan and deadlines. Course materials help is coming soon.';
+const OFF_TOPIC_NOTICE = 'I can help with your focus sessions, your study plan and deadlines, and questions about the course notes you upload.';
 
 function withTimeout(promise, ms, agent) {
   let timer;
@@ -38,7 +40,7 @@ function withTimeout(promise, ms, agent) {
 const PART_FIELDS = {
   focus:   ['agent', 'status', 'reason', 'sections', 'dataGaps'],
   planner: ['agent', 'status', 'reason', 'kind', 'text', 'tasks', 'questions', 'upcoming'],
-  study:   ['agent', 'status', 'reason', 'notice'],
+  study:   ['agent', 'status', 'reason', 'notice', 'kind', 'courseId', 'courseName', 'answerStatus', 'text', 'citations', 'cached'],
 };
 
 const pick = (obj, keys) => Object.fromEntries(keys.filter(k => obj[k] !== undefined).map(k => [k, obj[k]]));
@@ -49,10 +51,10 @@ export function validateResponse({ route, parts, nudges, notice }) {
   const seen = new Set();
   const addAction = (a) => {
     if (!a || !ACTION_TYPES.includes(a.type)) return;
-    const key = a.type === 'REVIEW_TASKS' ? 'REVIEW_TASKS' : a.type;
-    if (seen.has(key)) return;
-    seen.add(key);
-    actions.push(a.type === 'REVIEW_TASKS' ? { type: a.type, tasks: a.tasks ?? [] } : { type: a.type });
+    if (seen.has(a.type)) return;
+    seen.add(a.type);
+    const extra = Object.fromEntries((ACTION_FIELDS[a.type] ?? []).map(f => [f, a[f] ?? (f === 'tasks' ? [] : null)]));
+    actions.push({ type: a.type, ...extra });
   };
 
   const cleanParts = parts
@@ -76,14 +78,17 @@ export function validateResponse({ route, parts, nudges, notice }) {
  * @param user     AUTHENTICATED user doc (req.user) — the only identity source
  * @param message  validated user text
  * @param only     optional agent list that bypasses the router (benchmark baseline)
+ * @param courseId optional course the user is looking at (already validated as an id;
+ *                 the study agent checks ownership). Unrouted messages then go to study.
  */
-export async function runAssistantTurn({ user, message, log = logger, only, timeoutMs = AGENT_TIMEOUT_MS }) {
+export async function runAssistantTurn({ user, message, log = logger, only, courseId = null, timeoutMs = AGENT_TIMEOUT_MS }) {
   const started = Date.now();
-  const route = only
+  let route = only
     ? { agents: only.filter(a => AGENTS.includes(a)), offTopic: false, source: 'forced' }
     : await routeMessage(message, { userId: user._id, log });
+  if (courseId && route.agents.length === 0) route = { agents: ['study'], offTopic: false, source: `${route.source}+course` };
 
-  const jobs = route.agents.map(agent => withTimeout(AGENT_FUNCTIONS[agent]({ user, message, log }), timeoutMs, agent)
+  const jobs = route.agents.map(agent => withTimeout(AGENT_FUNCTIONS[agent]({ user, message, log, courseId }), timeoutMs, agent)
     .catch((err) => {
       log.warn({ agent, err: err.message, code: err.code }, '[assistant] agent failed');
       return { agent, status: 'unavailable', reason: err.code === 'AGENT_TIMEOUT' ? 'timeout' : 'error' };
