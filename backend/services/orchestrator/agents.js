@@ -8,10 +8,23 @@
 //   interventionAgent → rules only, no LLM: nudges from the user's own data
 //                       (missed plan blocks, sessions stopped early, a close
 //                       deadline with work left). Every number comes from data.
-//   studyAgent        → placeholder until course materials (RAG) exist.
+//                       With consent it also uses learning memory (a weak
+//                       topic → "quiz yourself") and reads the latest saved
+//                       focus-risk prediction (never re-runs that model).
+//   studyAgent        → answers from the student's own course notes (RAG) with
+//                       page citations; "quiz me" returns a START_QUIZ action
+//                       instead of generating one (the app creates it on tap).
 import Session from '../../models/Session.js';
 import StudyTask from '../../models/StudyTask.js';
 import StudyPlan from '../../models/StudyPlan.js';
+import Course from '../../models/Course.js';
+import UserMemory from '../../models/UserMemory.js';
+import FocusRiskPrediction from '../../models/FocusRiskPrediction.js';
+import { answerQuestion } from '../study/answer.js';
+import { searchCourse } from '../study/search.js';
+import { embedQuery } from '../study/embeddings.js';
+import { generalAnswer, GENERAL_NOTICE, OUT_OF_SCOPE_TEXT } from '../study/general.js';
+import { isMemoryEnabled, relevantMemory } from '../memory/memoryService.js';
 import { runCoachTurn } from '../coach/coachService.js';
 import { parseStudyRequest } from '../planner/ai.js';
 import { getActivePlan, replanSuggested, blockEndsAt } from '../planner/planService.js';
@@ -67,8 +80,10 @@ export async function plannerAgent({ user, message, log }) {
   if (STATUS_RE.test(message)) return { agent: 'planner', status: 'ok', ...(await planStatus(user)) };
 
   const tz = resolveTimezone(user);
+  const memory = await relevantMemory(user);   // empty without consent
   const parsed = await parseStudyRequest({
     text: message, today: userTodayStr(tz), tz, categories: user.categories ?? [], userId: user._id, log,
+    hardTopics: memory.weakTopics,
   });
   if (parsed.source !== 'llm') {
     return { agent: 'planner', status: 'unavailable', reason: parsed.reason === 'user_daily_limit' ? 'daily_limit' : 'service_unavailable', actions: [{ type: 'OPEN_PLAN' }] };
@@ -121,16 +136,86 @@ export async function interventionAgent({ user }) {
     nudges.push({ code: 'DEADLINE_SOON', text: `${t.title} is due ${when} and still needs about ${left} minutes.`, action: { type: 'OPEN_PLAN' } });
     break;   // the closest one is enough
   }
+
+  // Focus risk: the latest SAVED prediction for a session not started yet.
+  // Reading it (instead of calling predictForUser) keeps this free and avoids
+  // storing a new prediction on every assistant message.
+  const risk = await FocusRiskPrediction.findOne(
+    { userId: user._id, createdAt: { $gte: new Date(Date.now() - FOCUS_RISK_MAX_AGE_MS) } },
+  ).sort({ createdAt: -1 }).lean();
+  if (risk?.shouldWarn && !risk.sessionId && risk.state === 'prediction_available' && risk.riskLevel) {
+    const mins = risk.inputs?.plannedMinutes;
+    nudges.push({ code: 'FOCUS_RISK', text: `Your last ${mins ? `${mins}-minute ` : ''}session setup has a ${risk.riskLevel} risk of being stopped early. A shorter session or a planned break may help.` });
+  }
+
+  // Learning memory (consent only): the most recent weak topic → quiz offer.
+  if (isMemoryEnabled(user)) {
+    const weak = await UserMemory.findOne({ userId: user._id, kind: 'weak_topic', topic: { $ne: null }, courseId: { $ne: null } })
+      .sort({ updatedAt: -1 }).lean();
+    if (weak && await Course.exists({ _id: weak.courseId, userId: user._id })) {
+      nudges.push({ code: 'WEAK_TOPIC', text: `You found "${weak.topic}" hard last time. Want a quick quiz on it?`,
+        action: { type: 'START_QUIZ', courseId: String(weak.courseId), topic: weak.topic } });
+    }
+  }
   return { agent: 'intervention', status: 'ok', nudges };
 }
 
-// ─── Study (placeholder) ─────────────────────────────────────────────────────
+export const FOCUS_RISK_MAX_AGE_MS = 24 * 3_600_000;
 
-export async function studyAgent() {
-  return {
-    agent: 'study', status: 'unavailable', reason: 'not_available_yet',
-    notice: 'Help with course materials is coming soon. For now I can help with your focus and your study plan.',
-  };
+// ─── Study (course notes, RAG) ───────────────────────────────────────────────
+
+export const MAX_COURSES_SEARCHED = 5;
+const QUIZ_RE = /\b(quiz me|test me|make (?:me )?(?:a )?(?:quiz|flashcards?)|flashcards?)\b/i;
+const QUIZ_TOPIC_RE = /\b(?:on|about)\s+(.{2,60}?)\s*[?.!]*$/i;
+
+/** The course a message is about: the given one, the only one, or the best search match. */
+async function pickCourse({ user, message, courseId, log }) {
+  if (courseId) {
+    const course = await Course.findOne({ _id: courseId, userId: user._id });
+    return course ? { course } : { error: 'course_not_found' };
+  }
+  const courses = await Course.find({ userId: user._id }).sort({ updatedAt: -1 }).limit(MAX_COURSES_SEARCHED);
+  if (!courses.length) return { error: 'no_courses' };
+  if (courses.length === 1) return { course: courses[0] };
+  // One embedding for the question, reused for every course and for the answer.
+  const vector = await embedQuery(message, { userId: user._id, log });
+  let best = null;
+  for (const course of courses) {
+    const r = await searchCourse({ userId: user._id, courseId: course._id, query: message, limit: 1, vector, log });
+    if (r.found && (!best || r.results[0].score > best.score)) best = { course, score: r.results[0].score };
+  }
+  return { course: best?.course ?? courses[0], vector };
+}
+
+export async function studyAgent({ user, message, log, courseId = null }) {
+  const picked = await pickCourse({ user, message, courseId, log });
+  if (picked.error === 'no_courses') {
+    const notice = 'Add a course and upload your lecture notes in Study, then I can answer from them.';
+    // No notes yet: a study topic still gets a labelled general explanation.
+    const g = QUIZ_RE.test(message) ? null : await generalAnswer({ question: message, userId: user._id, log });
+    if (g?.status === 'general') {
+      return { agent: 'study', status: 'ok', kind: 'answer', answerStatus: 'general', text: g.text, citations: [], cached: false,
+        notice: GENERAL_NOTICE, actions: [{ type: 'OPEN_STUDY' }] };
+    }
+    if (g?.status === 'out_of_scope') {
+      return { agent: 'study', status: 'ok', kind: 'answer', answerStatus: 'not_found', text: OUT_OF_SCOPE_TEXT, citations: [], cached: false };
+    }
+    return { agent: 'study', status: 'unavailable', reason: 'no_courses', notice, actions: [{ type: 'OPEN_STUDY' }] };
+  }
+  if (picked.error) return { agent: 'study', status: 'unavailable', reason: picked.error };
+  const { course } = picked;
+  const base = { agent: 'study', status: 'ok', courseId: String(course._id), courseName: course.name };
+
+  if (QUIZ_RE.test(message)) {
+    const topic = message.match(QUIZ_TOPIC_RE)?.[1]?.trim() || null;
+    return { ...base, kind: 'quiz_suggestion',
+      text: topic ? `Ready for a quiz on "${topic}" from your ${course.name} notes.` : `Ready for a quiz from your ${course.name} notes.`,
+      actions: [{ type: 'START_QUIZ', courseId: base.courseId, topic }] };
+  }
+
+  const answer = await answerQuestion({ user, course, question: message, vector: picked.vector, log });
+  return { ...base, kind: 'answer', answerStatus: answer.status, text: answer.text, citations: answer.citations,
+    cached: answer.source === 'cache', actions: [{ type: 'OPEN_COURSE', courseId: base.courseId }] };
 }
 
 export const AGENT_FUNCTIONS = { focus: focusAgent, planner: plannerAgent, study: studyAgent };

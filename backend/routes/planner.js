@@ -14,6 +14,7 @@ import StudyTask, { TASK_KINDS, MAX_OPEN_TASKS } from '../models/StudyTask.js';
 import StudyPlan from '../models/StudyPlan.js';
 import User from '../models/User.js';
 import { parseStudyRequest, MAX_PARSE_TEXT } from '../services/planner/ai.js';
+import { relevantMemory } from '../services/memory/memoryService.js';
 import {
   buildDraft, approveDraft, getActivePlan, replanSuggested, editBlock, deleteTask, onTaskUpdated,
   calendarRange, planRecord, plannerSettingsOf, MAX_CALENDAR_DAYS,
@@ -126,6 +127,7 @@ router.post('/parse', aiLimiter, asyncHandler(async (req, res) => {
   const tz = resolveTimezone(req.user);
   const out = await parseStudyRequest({
     text, today: userTodayStr(tz), tz, categories: req.user.categories ?? [], userId: req.user._id, log: req.log,
+    hardTopics: (await relevantMemory(req.user)).weakTopics,
   });
   res.json({
     tasks: out.tasks,

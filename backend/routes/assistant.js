@@ -4,7 +4,7 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import asyncHandler from '../middleware/asyncHandler.js';
-import { requireString, badRequest } from '../middleware/validate.js';
+import { requireString, requireObjectId, badRequest } from '../middleware/validate.js';
 import { runAssistantTurn, MAX_MESSAGE_LEN } from '../services/orchestrator/orchestrator.js';
 
 const router = express.Router();
@@ -21,16 +21,17 @@ const limiter = rateLimit({
   message: { message: 'Too many assistant messages, please slow down' },
 });
 
-// POST /api/ai/assistant  { message }
+// POST /api/ai/assistant  { message, courseId? }
 router.post('/', limiter, asyncHandler(async (req, res) => {
   const body = req.body;
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw badRequest('Request body must be a JSON object');
-  const extra = Object.keys(body).filter(k => k !== 'message');
+  const extra = Object.keys(body).filter(k => k !== 'message' && k !== 'courseId');
   if (extra.length) throw badRequest(`Unexpected field(s): ${extra.join(', ')}`);
   const message = requireString(body.message, { min: 1, max: MAX_MESSAGE_LEN, field: 'message' }).trim();
   if (!message) throw badRequest('message must not be empty');
+  const courseId = body.courseId === undefined || body.courseId === null ? null : requireObjectId(body.courseId, { field: 'courseId' });
 
-  res.json(await runAssistantTurn({ user: req.user, message, log: req.log }));
+  res.json(await runAssistantTurn({ user: req.user, message, courseId, log: req.log }));
 }));
 
 export default router;
