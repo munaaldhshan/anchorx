@@ -101,12 +101,21 @@ const SessionSchema = new mongoose.Schema({
   endedAt:   { type: Date, default: null },   // UTC
   // Study Planner block this session was started from (StudyPlan.blocks._id).
   planBlockId: { type: mongoose.Schema.Types.ObjectId, default: null },
+  // Routine this session was started from (models/Routine.js). A COMPLETED
+  // session with this set marks that routine DONE on `dateStr`.
+  routineId: { type: mongoose.Schema.Types.ObjectId, default: null },
+  // Whether the app applied the Screen Time selection for this session.
+  blockApps: { type: Boolean, default: true },
 }, {
-  timestamps: true,  
+  timestamps: true,
 });
 
 SessionSchema.index({ userId: 1, dateStr: -1 });
 SessionSchema.index({ userId: 1, status: 1, dateStr: 1 });
+SessionSchema.index(
+  { userId: 1, routineId: 1, dateStr: 1 },
+  { partialFilterExpression: { routineId: { $type: 'objectId' } } },
+);
 
 // ─── Duration accessors (migration-safe) ─────────────────────────────────────
 // Prefer the seconds fields; fall back to the legacy minute fields for rows
@@ -175,6 +184,8 @@ SessionSchema.statics.toFrontendRecord = function (doc, tz = 'UTC') {
     allowanceRemaining: allowanceRemaining(doc),
 
     planBlockId: doc.planBlockId ? doc.planBlockId.toString() : null,
+    routineId:   doc.routineId ? doc.routineId.toString() : null,
+    blockApps:   doc.blockApps !== false,
   };
 };
 
