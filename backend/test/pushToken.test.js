@@ -145,12 +145,13 @@ describe('notify settings', () => {
     expect(res.status).toBe(400);
   });
 
-  it('can toggle all six notify flags in a single PATCH', async () => {
+  it('can toggle every notify flag in a single PATCH', async () => {
     const { token } = await makeUser();
     const allOff = {
       notify: {
         dailyNudge: false, inSessionAlerts: false, dailySummary: false,
         streakAlert: false, goalNudge: false, goalAchieved: false,
+        routineReminders: false,
       },
     };
     const res = await request(app).patch('/api/user/settings').set(auth(token)).send(allOff);

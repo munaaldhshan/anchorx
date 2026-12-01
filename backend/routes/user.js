@@ -18,6 +18,9 @@ import QuizAttempt from '../models/QuizAttempt.js';
 import ReviewItem from '../models/ReviewItem.js';
 import ReviewLog from '../models/ReviewLog.js';
 import { onCategoryDeleted } from '../services/planner/planService.js';
+import Routine from '../models/Routine.js';
+import RoutineSkip from '../models/RoutineSkip.js';
+import { onCategoryDeleted as onRoutineCategoryDeleted } from '../services/routines/routineService.js';
 import RefreshToken from '../models/RefreshToken.js';
 import auth from '../middleware/auth.js';
 import asyncHandler from '../middleware/asyncHandler.js';
@@ -57,6 +60,7 @@ const NOTIFY_VALIDATORS = {
   streakAlert:     v => requireBool(v, { field: 'notify.streakAlert' }),
   goalNudge:       v => requireBool(v, { field: 'notify.goalNudge' }),
   goalAchieved:    v => requireBool(v, { field: 'notify.goalAchieved' }),
+  routineReminders: v => requireBool(v, { field: 'notify.routineReminders' }),
 };
 
 // ─── GET /api/user/me ─────────────────────────────────────────────────────────
@@ -138,6 +142,8 @@ router.delete('/me', asyncHandler(async (req, res) => {
     QuizAttempt.deleteMany({ userId }),
     ReviewItem.deleteMany({ userId }),
     ReviewLog.deleteMany({ userId }),
+    Routine.deleteMany({ userId }),
+    RoutineSkip.deleteMany({ userId }),
     RefreshToken.deleteMany({ userId }),
   ]);
   await User.findByIdAndDelete(userId);
@@ -310,6 +316,8 @@ router.delete('/categories/:categoryId', asyncHandler(async (req, res) => {
 
   // Study Planner: the subject is gone, so are its tasks and open blocks.
   await onCategoryDeleted(req.user._id, categoryId);
+  // Routines: archived (not deleted), so their past days still count.
+  await onRoutineCategoryDeleted(req.user, categoryId);
 
   res.json({ ok: true });
 }));

@@ -35,6 +35,8 @@ import './models/Quiz.js';
 import './models/QuizAttempt.js';
 import './models/ReviewItem.js';
 import './models/ReviewLog.js';
+import './models/Routine.js';
+import './models/RoutineSkip.js';
 
 import authRoutes      from './routes/auth.js';
 import userRoutes      from './routes/user.js';
@@ -48,6 +50,7 @@ import studyRoutes     from './routes/study.js';
 import memoryRoutes    from './routes/memory.js';
 import quizRoutes      from './routes/quizzes.js';
 import reviewRoutes    from './routes/review.js';
+import routineRoutes   from './routes/routines.js';
 import errorHandler    from './middleware/errorHandler.js';
 import logger          from './utils/logger.js';
 import { getLLMStatus } from './llm/index.js';
@@ -83,6 +86,7 @@ export function createApp() {
   app.use('/api/memory',    memoryRoutes);
   app.use('/api/quizzes',   quizRoutes);
   app.use('/api/review',    reviewRoutes);
+  app.use('/api/routines',  routineRoutes);
 
   // Liveness + readiness: 503 unless the Mongo connection is actually up.
   // `ai` reports the primary LLM provider (fallbacks hide its failures from

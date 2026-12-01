@@ -8,6 +8,9 @@ const NotifySchema = new mongoose.Schema({
   streakAlert:     { type: Boolean, default: true },
   goalNudge:       { type: Boolean, default: true },
   goalAchieved:    { type: Boolean, default: true },
+  // Routine reminders are local notifications on the device; this only syncs
+  // the preference across the user's devices.
+  routineReminders: { type: Boolean, default: true },
 }, { _id: false });
 
 const CategorySchema = new mongoose.Schema({
