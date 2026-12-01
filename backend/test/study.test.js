@@ -92,6 +92,44 @@ describe('courses', () => {
     expect((await authed('post', '/api/study/courses', u.token).send({ name: 'X', userId: 'other' })).status).toBe(400);
   });
 
+  it('finds or creates the course for one of my categories (by-category)', async () => {
+    const u = await makeUser();
+    const cats = (await authed('get', '/api/user/categories', u.token)).body;
+    const cat = cats[0];
+
+    const first = await authed('get', `/api/study/courses/by-category/${cat.id}`, u.token);
+    expect(first.status).toBe(201);
+    expect(first.body).toMatchObject({ created: true, course: { name: cat.name, categoryId: cat.id, materialCount: 0, pageCount: 0 } });
+
+    // Same course every time after that, with its counts.
+    const m = (await uploadFile(u.token, first.body.course.id, makePdf(['Normalization removes redundancy from tables.']))).body.material;
+    await waitReady(u.token, m.id);
+    const again = await authed('get', `/api/study/courses/by-category/${cat.id}`, u.token);
+    expect(again.status).toBe(200);
+    expect(again.body).toMatchObject({ created: false, course: { id: first.body.course.id, materialCount: 1, pageCount: 1 } });
+
+    // An older course already linked to the category is reused, not duplicated.
+    const other = cats[1];
+    const linked = (await authed('post', '/api/study/courses', u.token).send({ name: 'My own name', categoryId: other.id })).body.course;
+    const reuse = await authed('get', `/api/study/courses/by-category/${other.id}`, u.token);
+    expect(reuse.body).toMatchObject({ created: false, course: { id: linked.id, name: 'My own name' } });
+    expect(await Course.countDocuments({ userId: u.userId })).toBe(2);
+  });
+
+  it("by-category only reaches my own categories and courses", async () => {
+    const a = await makeUser();
+    const b = await makeUser();
+    const aCat = (await authed('get', '/api/user/categories', a.token)).body[0];
+    const bCat = (await authed('get', '/api/user/categories', b.token)).body[0];
+    expect((await authed('get', '/api/study/courses/by-category/not-a-category', a.token)).status).toBe(400);
+    expect((await request(app).get(`/api/study/courses/by-category/${aCat.id}`)).status).toBe(401);
+
+    const aCourse = (await authed('get', `/api/study/courses/by-category/${aCat.id}`, a.token)).body.course;
+    const bCourse = (await authed('get', `/api/study/courses/by-category/${bCat.id}`, b.token)).body.course;
+    expect(bCourse.id).not.toBe(aCourse.id);   // each user gets their own course, even for the same category name
+    expect(await Course.countDocuments({ userId: a.userId })).toBe(1);
+  });
+
   it("hides another user's course (404)", async () => {
     const a = await makeUser();
     const b = await makeUser();

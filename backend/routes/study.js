@@ -124,6 +124,32 @@ router.post('/courses', asyncHandler(async (req, res) => {
   res.status(201).json({ course: Course.toRecord(course, { materialCount: 0, pageCount: 0 }) });
 }));
 
+// GET /courses/by-category/:categoryId → the course linked to one of the
+// user's categories, created on first use. The app's course screens are keyed
+// by category id, so this lets them reach materials, chats and quizzes without
+// a separate "create course" step. The oldest linked course wins, so a rare
+// double-create (two taps at once) is harmless.
+router.get('/courses/by-category/:categoryId', asyncHandler(async (req, res) => {
+  const categoryId = readCategoryId(req.user, req.params.categoryId);
+  const category = req.user.categories.find(c => c.id === categoryId);
+  let course = await Course.findOne({ userId: req.user._id, categoryId }).sort({ createdAt: 1, _id: 1 });
+  let created = false;
+  if (!course) {
+    if (await Course.countDocuments({ userId: req.user._id }) >= MAX_COURSES_PER_USER)
+      return res.status(409).json({ message: `You can have up to ${MAX_COURSES_PER_USER} courses. Delete one to add another.` });
+    course = await Course.create({ userId: req.user._id, name: category.name.trim().slice(0, 60) || 'Course', categoryId });
+    created = true;
+  }
+  const [counts] = await StudyMaterial.aggregate([
+    { $match: { userId: req.user._id, courseId: course._id } },
+    { $group: { _id: null, materials: { $sum: 1 }, pages: { $sum: '$pageCount' } } },
+  ]);
+  res.status(created ? 201 : 200).json({
+    course: Course.toRecord(course, { materialCount: counts?.materials ?? 0, pageCount: counts?.pages ?? 0 }),
+    created,
+  });
+}));
+
 router.patch('/courses/:courseId', asyncHandler(async (req, res) => {
   const body = onlyKeys(req.body, ['name', 'categoryId']);
   const set = {};
